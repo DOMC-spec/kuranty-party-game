@@ -1,0 +1,4 @@
+import {test} from 'node:test';import assert from 'node:assert/strict';
+import {midnightWindow,chimeWave} from '../companion/auto-midnight.mjs';
+test('new year window uses local date, contains 10-second countdown and 45-second show',()=>{const t=new Date(2027,0,1).getTime();assert.equal(midnightWindow(t-10001),null);assert.deepEqual(midnightWindow(t-10000),{at:t,start:t-10000,end:t+45000});assert.equal(midnightWindow(t+44999).at,t);assert.equal(midnightWindow(t+45000),null)});
+test('bell effect is a bounded 14-second mono original WAV',()=>{const b=chimeWave();assert.equal(b.toString('ascii',0,4),'RIFF');assert.equal(b.toString('ascii',8,12),'WAVE');assert.equal(b.readUInt16LE(22),1);assert.equal(b.readUInt32LE(24),22050);assert.equal(b.readUInt32LE(40),14*22050*2);assert.ok(b.some((v,i)=>i>44&&v>0))});

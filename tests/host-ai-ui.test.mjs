@@ -1,0 +1,40 @@
+import {page} from '../worker/page.mjs';import assert from 'node:assert/strict';import vm from 'node:vm';import test from 'node:test';
+test('Codex host integration is manual, localhost-only, phase scoped, cancellable, and does not send room credentials',async()=>{
+ const js=page.split('<script>')[1].split('</script>')[0].replace('void boot();','globalThis.test={set(v,m){s=v;mode=m},hostAIPanel,hostAIToggle,hostAIAsk,hostAICancel};').replace('function render(){','function render(){return;');
+ const nodes=new Map(),calls=[];let resolve;
+ const document={body:{},getElementById(id){if(!nodes.has(id))nodes.set(id,{textContent:'',addEventListener(){},querySelectorAll(){return []},querySelector(){return null},setAttribute(){}});return nodes.get(id)},querySelector(){return null},addEventListener(){}};
+ const location={pathname:'/',search:'',origin:'http://127.0.0.1:8765',hostname:'127.0.0.1',host:'127.0.0.1:8765'};
+ const context={document,location,URLSearchParams,localStorage:{getItem(){return ''}},window:{KURANTY_LOCAL_AI_SESSION:'local-session'},AbortController,fetch:(path,opt)=>{calls.push({path,opt});return new Promise(r=>resolve=r)},setTimeout,clearTimeout};vm.createContext(context);vm.runInContext(js,context);const t=context.test;
+ let s={phase:'board',isHost:true,players:[{id:'secret-player',name:'Анна',score:200}],settings:{voice:false},round:1};t.set(s,'host');
+ assert.match(t.hostAIPanel(),/Включить/);await t.hostAIAsk('greeting');assert.equal(calls.length,0);
+ t.hostAIToggle();assert.match(t.hostAIPanel(),/Приветствие/);const p=t.hostAIAsk('leader');assert.equal(calls.length,1);assert.equal(calls[0].path,'/ai/host');assert.equal(calls[0].opt.headers['X-Session'],'local-session');assert.doesNotMatch(calls[0].opt.body,/Анна|secret-player/);await t.hostAIAsk('comment');assert.equal(calls.length,1);
+ resolve({ok:true,json:async()=>({text:'Отличный результат!'})});await p;assert.match(t.hostAIPanel(),/Анна: Отличный результат/);
+ s.phase='judging';s.question={question:'Вопрос',answer:'Ответ'};s.answerText='Вариант';assert.match(t.hostAIPanel(),/Совет по ответу/);const j=t.hostAIAsk('judge');assert.equal(calls.at(-1).path,'/ai/judge');assert.deepEqual(JSON.parse(calls.at(-1).opt.body),{question:'Вопрос',answer:'Ответ',candidate:'Вариант'});t.hostAICancel(true);assert.equal(calls.at(-1).opt.signal.aborted,true);resolve({ok:true,json:async()=>({text:'Нельзя засчитывать'})});await j;assert.doesNotMatch(t.hostAIPanel(),/Нельзя засчитывать/);assert.equal(s.players[0].score,200);
+ for(const mode of ['play','screen']){s.isHost=false;t.set(s,mode);assert.equal(t.hostAIPanel(),'');await t.hostAIAsk('judge')}assert.equal(calls.length,2);
+ location.hostname='example.test';s.isHost=true;s.phase='board';t.set(s,'host');assert.match(t.hostAIPanel(),/Открыть помощник/);t.hostAIToggle();await t.hostAIAsk('comment');assert.equal(calls.length,2);
+});
+test('companion voices are opt-in, use WAV playback and cancel/revoke on transition; auto replies are bounded',async()=>{
+ const js=page.split('<script>')[1].split('</script>')[0].replace('void boot();','globalThis.test={set(v,m){s=v;mode=m},hostAIPanel,hostAIToggle,hostAIAutoToggle,hostAIAutoMaybe,hostAIAsk,companionDiscoverOnce,companionLoadVoices,companionChooseVoice,speakText,cancelVoice,path};').replace('function render(){','function render(){return;');
+ const nodes=new Map(),calls=[],audio=[],revoked=[];
+ const document={body:{},getElementById(id){if(!nodes.has(id))nodes.set(id,{textContent:'',addEventListener(){},querySelectorAll(){return []},querySelector(){return null},setAttribute(){}});return nodes.get(id)},querySelector(){return null},addEventListener(){}};
+ const location={pathname:'/',search:'',origin:'http://127.0.0.1:8765',hostname:'127.0.0.1',host:'127.0.0.1:8765'};
+ const context={document,location,URLSearchParams,URL:{createObjectURL:()=> 'blob:local',revokeObjectURL:u=>revoked.push(u)},localStorage:{getItem(){return ''}},window:{KURANTY_LOCAL_AI_SESSION:'local-session'},AbortController,Audio:class{constructor(url){audio.push(this);this.url=url}async play(){this.played=true}pause(){this.paused=true}},fetch:async(path,opt)=>{calls.push({path,opt});return {ok:true,json:async()=>path==='/ai/voices'?{voices:[{id:'pavel',name:'Pavel',provider:'WinRT'}]}:{text:'Привет!'},blob:async()=>({type:'audio/wav',size:100})}},setTimeout,clearTimeout};vm.createContext(context);vm.runInContext(js,context);const t=context.test;
+ let s={phase:'board',isHost:true,players:[],settings:{voice:false},round:1};t.set(s,'host');assert.match(t.path('play'),/^https:\/\/kuranty-night-quiz/);
+ assert.equal(t.speakText('Пример'),false);assert.equal(calls.length,0);t.companionDiscoverOnce();await new Promise(r=>setTimeout(r,5));assert.match(t.hostAIPanel(),/Pavel/);assert.match(t.hostAIPanel(),/value="pavel" selected/);t.companionDiscoverOnce();assert.equal(calls.filter(c=>c.path==='/ai/voices').length,1);assert.equal(t.speakText('Пример'),true);await new Promise(r=>setTimeout(r,5));assert.equal(calls.at(-1).path,'/ai/speak');assert.equal(audio[0].played,true);t.cancelVoice();assert.equal(audio[0].paused,true);assert.deepEqual(revoked,['blob:local']);
+ t.hostAIToggle();t.hostAIAutoToggle();await new Promise(r=>setTimeout(r,5));const n=calls.length;t.hostAIAutoMaybe();assert.equal(calls.length,n);for(let i=2;i<19;i++){s.round=i;t.hostAIAutoMaybe();await new Promise(r=>setTimeout(r,0))}assert.equal(calls.filter(c=>c.path==='/ai/host').length,12);assert.match(t.hostAIPanel(),/Авто-запросов осталось: 0/);assert.match(t.hostAIPanel(),/Спросить ведущего/);await t.hostAIAsk('ask','Как настроение?');assert.match(calls.at(-1).opt.body,/Как настроение/);assert.doesNotMatch(calls.at(-1).opt.body,/secret|token/);
+ s.isHost=false;t.set(s,'screen');assert.equal(t.speakText('ТВ'),false);
+});
+test('separate local fallback uses one PC only unless private LAN explicitly provided',()=>{
+ const js=page.split('<script>')[1].split('</script>')[0].replace('void boot();','globalThis.test={set(v,m){s=v;mode=m},home,invite,path,localTable};');
+ const nodes=new Map();
+ const document={body:{},getElementById(id){if(!nodes.has(id))nodes.set(id,{textContent:'',addEventListener(){},querySelectorAll(){return []},querySelector(){return null},setAttribute(){}});return nodes.get(id)},querySelector(){return null},addEventListener(){}};
+ const location={pathname:'/',search:'',origin:'http://127.0.0.1:8765',hostname:'127.0.0.1',host:'127.0.0.1:8765'};
+ const window={KURANTY_LOCAL_AI_SESSION:'local-session',KURANTY_GAME_LOCAL:true};
+ const context={document,location,URL,URLSearchParams,localStorage:{getItem:k=>k.endsWith('tableMode')?'phone':''},window,setTimeout,clearTimeout};vm.createContext(context);vm.runInContext(js,context);const t=context.test;
+ t.set({phase:'lobby',isHost:true,players:[]},'host');
+ assert.match(t.invite(),/Телефоны не подключаются/);assert.doesNotMatch(t.invite(),/QR|Скопировать/);assert.match(t.path('screen'),/^http:\/\/127/);assert.equal(t.localTable(),true);
+ assert.match(t.home(),/отдельно от онлайн-комнат/);assert.doesNotMatch(t.home(),/Я игрок/);
+ window.KURANTY_GAME_LAN_URL='http://192.168.1.5:8766';assert.match(t.path('play'),/^http:\/\/192\.168\.1\.5:8766/);assert.match(t.invite(),/QR-код/);assert.match(t.invite(),/той же Wi-Fi/);
+ window.KURANTY_GAME_LAN_URL='https://evil.example';assert.doesNotMatch(t.invite(),/evil/);assert.match(t.invite(),/Телефоны не подключаются/);
+ window.KURANTY_GAME_LOCAL=false;assert.match(t.path('play'),/^https:\/\/kuranty-night-quiz/);
+});

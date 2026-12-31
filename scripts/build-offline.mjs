@@ -1,0 +1,10 @@
+import {podiumGroups,podiumMarkup,podiumCss} from '../worker/podium.mjs';
+import { readFile,writeFile } from 'node:fs/promises';
+import { PACKS } from '../worker/questions.mjs';
+import { gameEffectKey,gameFxCss,makeGameEffects } from '../worker/game-fx.mjs';
+import { midnightPage } from '../worker/midnight.mjs';
+const engine=(await readFile(new URL('../worker/engine.mjs',import.meta.url),'utf8')).replace(/^import .*?;\s*$/m,'').replace(/^export /gm,'');
+const exportCode=(await readFile(new URL('../worker/results-export.mjs',import.meta.url),'utf8')).replace(/^export /gm,'');
+const persistence=await readFile(new URL('./offline-persistence.js',import.meta.url),'utf8');
+const template=await readFile(new URL('./offline.template.html',import.meta.url),'utf8');
+await writeFile(new URL('../offline.html',import.meta.url),template.replace('/*PODIUM_CSS*/',()=>podiumCss).replace('/*PODIUM*/',()=>podiumGroups.toString()+'\n'+podiumMarkup.toString()).replace('/*GAME_FX_CSS*/',()=>gameFxCss).replace('/*GAME_FX*/',()=>gameEffectKey.toString()+'\n'+makeGameEffects.toString()).replace('/*DOMAIN*/',()=> 'const PACKS='+JSON.stringify(PACKS).replace(/</g,'\\u003c')+';\n'+engine+'\n'+exportCode).replace('/*MIDNIGHT*/',()=> 'const MIDNIGHT_PAGE='+JSON.stringify(midnightPage).replace(/</g,'\\u003c')+';').replace('/*PERSISTENCE*/',()=>persistence));

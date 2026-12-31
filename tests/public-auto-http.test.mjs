@@ -1,0 +1,153 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {readFileSync} from 'node:fs';
+import {publicAutoApi} from '../worker/public-auto.mjs';
+import {PACKS} from '../worker/questions.mjs';
+const schema=readFileSync(new URL('../drizzle/0001_auto_rooms.sql',import.meta.url),'utf8');
+const pack=PACKS.find(p=>p.id==='family');
+function setup(){
+ const db=new DatabaseSync(':memory:');db.exec(schema);
+ const env={DB:{prepare(sql){const stmt=db.prepare(sql);return {bind(...args){return {async first(){return stmt.get(...args)??null},async run(){return {meta:{changes:Number(stmt.run(...args).changes)}}}}}}}}};
+ const origin='https://game.test';
+ async function call(path,body,token='',now=0,from=origin){
+  const r=await publicAutoApi(new Request(origin+'/auto-api/'+path,{method:body===undefined?'GET':'POST',headers:{...(token?{authorization:'Bearer '+token}:{}),...(body===undefined?{}:{'content-type':'application/json',origin:from})},body:body===undefined?undefined:JSON.stringify(body)}),env,now);
+  return {...{status:r.status},data:r.headers.get('content-type').includes('json')?await r.json():await r.text()};
+ }
+ return {db,call};
+}
+test('public host creates independent rooms, exact origin, host start and reset only, QR public path',async()=>{
+ const {db,call}=setup();
+ assert.equal((await call('create',{},'',0,'https://evil.test')).status,403);
+ assert.equal((await call('create',{rounds:9})).status,400);
+ const one=(await call('create',{rounds:5})).data,two=(await call('create',{})).data;
+ assert.notEqual(one.code,two.code);assert.notEqual(one.hostToken,two.hostToken);assert.equal(one.state.isHost,true);assert.equal(one.state.totalRounds,5);
+ assert.equal((await call('start',{code:one.code},one.hostToken)).status,409);
+ const a=(await call('join',{code:one.code,name:'Анна'})).data;
+ assert.ok(a.token&&!a.state.isHost);assert.equal((await call('state?code='+two.code)).data.players.length,0);
+ assert.equal((await call('start',{code:one.code},two.hostToken)).status,403);
+ assert.equal((await call('start',{code:one.code},a.token)).status,403);
+ assert.equal((await call('reset',{code:one.code},a.token)).status,403);
+ assert.equal((await call('start',{code:one.code,rounds:10},one.hostToken)).data.totalRounds,10);
+ const reset=(await call('reset',{code:one.code},one.hostToken)).data;assert.notEqual(reset.code,one.code);assert.equal(reset.state.players.length,0);
+ assert.match((await call('qr?code='+one.code)).data,/<svg/);
+ assert.equal((await call('state?code='+one.code)).data.joinUrl,'https://game.test/auto/play?code='+one.code);
+ const row=db.prepare('SELECT host_hash,state FROM auto_rooms WHERE code=?').get(one.code);
+ assert.notEqual(row.host_hash,one.hostToken);assert.ok(!row.state.includes(one.hostToken));
+ db.close();
+});
+test('CAS simultaneous votes and answers, host-only breakdown, no early answers or duplicate scoring',async()=>{
+ const {db,call}=setup(),h=(await call('create',{})).data;
+ const a=(await call('join',{code:h.code,name:'Аня'})).data,b=(await call('join',{code:h.code,name:'Борис'})).data,c=(await call('join',{code:h.code,name:'Вера'})).data;
+ assert.equal((await call('start',{code:h.code},h.hostToken)).status,200);
+ const get=(token='',now=0)=>call('state?code='+h.code,undefined,token,now),act=(token,action,phaseId,value,now=0)=>call('action',{code:h.code,action,phaseId,value},token,now);
+ const phase=(await get()).data, tile=phase.categories[0].questions.find(q=>q.points===500);
+ assert.ok(!JSON.stringify(phase).includes(pack.categories[0].questions[4].question));
+ assert.equal((await act(a.token,'vote',phase.phaseId,tile.id)).status,200);
+ const host=(await get(h.hostToken)).data,guest=(await get(b.token)).data;
+ assert.deepEqual(host.voteBreakdown,[{id:tile.id,count:1,names:['Аня']}]);assert.equal(guest.voteBreakdown,undefined);assert.equal(guest.me.myVote,undefined);
+ const race=await Promise.all([act(b.token,'vote',phase.phaseId,tile.id),act(c.token,'vote',phase.phaseId,tile.id)]);
+ assert.equal(race.filter(x=>x.status===200).length,1);assert.equal(race.filter(x=>x.status===409).length,1);
+ const q=(await get()).data;assert.equal(q.phase,'question');assert.equal(q.question.id,tile.id);assert.equal(q.result,null);assert.ok(!JSON.stringify(q).includes(h.hostToken));assert.ok(!JSON.stringify(q).includes(a.token));
+ const answer=pack.categories[0].questions[4].answers[0];assert.equal((await act(h.hostToken,'answer',q.phaseId,answer)).status,403);
+ const result=await Promise.all([act(a.token,'answer',q.phaseId,answer),act(b.token,'answer',q.phaseId,answer)]);
+ assert.equal(result.filter(x=>x.status===200).length,1);assert.equal(result.filter(x=>x.status===409).length,1);
+ const revealed=(await get()).data;assert.equal(revealed.phase,'reveal');assert.equal(revealed.players.reduce((n,p)=>n+p.score,0),500);
+ assert.equal((await call('leave',{code:h.code},c.token)).status,200);assert.equal((await get()).data.activeCount,2);
+ db.close();
+});
+test('public timer CAS persists roulette choice, expired rooms reject access and only auto rows are pruned',async()=>{
+ const {db,call}=setup(),h=(await call('create',{})).data;
+ const a=(await call('join',{code:h.code,name:'Один'})).data,b=(await call('join',{code:h.code,name:'Два'})).data;
+ await call('start',{code:h.code},h.hostToken);
+ const path='state?code='+h.code, initial=(await call(path)).data;
+ const one=initial.categories[0].questions[0].id,two=initial.categories[1].questions[0].id;
+ await call('action',{code:h.code,action:'vote',phaseId:initial.phaseId,value:one},a.token);
+ await call('action',{code:h.code,action:'vote',phaseId:initial.phaseId,value:two},b.token);
+ const roulette=(await call(path)).data;assert.equal(roulette.phase,'roulette');assert.deepEqual(new Set(roulette.roulette.choices.map(x=>x.id)),new Set([one,two]));assert.equal(roulette.question,null);
+ const timed=await Promise.all([call(path,undefined,'',3000),call(path,undefined,h.hostToken,3000)]);
+ assert.ok(timed.every(x=>x.data.question.id===roulette.roulette.winnerId));
+ assert.equal((await call(path,undefined,'',8*86400000)).status,404);
+ db.exec("CREATE TABLE rooms (code TEXT); INSERT INTO rooms VALUES ('classic')");
+ await call('create',{},'',8*86400000);assert.equal(db.prepare('SELECT count(*) AS n FROM rooms').get().n,1);
+ assert.equal(db.prepare('SELECT count(*) AS n FROM auto_rooms WHERE code=?').get(h.code).n,0);
+ db.close();
+});
+test('worker routes public auto pages and API without replacing classic routes',async()=>{
+ const worker=(await import('../worker/index.mjs')).default;
+ const db=new DatabaseSync(':memory:');db.exec(schema);
+ const env={DB:{prepare(sql){const stmt=db.prepare(sql);return {bind(...args){return {async first(){return stmt.get(...args)??null},async run(){return {meta:{changes:Number(stmt.run(...args).changes)}}}}}}}}};
+ const origin='https://game.test';
+ for(const path of ['/auto','/auto/play?code=ABCDEF']){const r=await worker.fetch(new Request(origin+path),env);assert.equal(r.status,200);assert.match(r.headers.get('content-security-policy'),/frame-ancestors 'none'/);assert.match(await r.text(),/publicAutoClient|Куранты/)}
+ const r=await worker.fetch(new Request(origin+'/auto-api/create',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:'{}'}),env);assert.equal(r.status,201);assert.ok((await r.json()).hostToken);
+ const packs=await worker.fetch(new Request(origin+'/api/packs'),env);assert.equal(packs.status,200);assert.equal((await packs.json()).length,10);
+ db.close();
+});
+test('real public client guest actions reach Worker routes, appear to host, and score answer',async()=>{
+ const vm=await import('node:vm');const {publicAutoPage}=await import('../worker/public-auto-page.mjs');const {db,call}=setup();
+ const host=(await call('create',{})).data,a=(await call('join',{code:host.code,name:'Анна'})).data,b=(await call('join',{code:host.code,name:'Борис'})).data;
+ await call('start',{code:host.code},host.hostToken);
+ const initial=(await call('state?code='+host.code,undefined,a.token)).data,tile=initial.categories[0].questions[0];
+ function client(credential,state){const nodes={app:{innerHTML:'',addEventListener(){},querySelector(){return null},querySelectorAll(){return []}},error:{textContent:''},timer:{textContent:''}};const context={document:{body:{},getElementById:id=>nodes[id]},window:{},location:{pathname:'/auto/play',search:'?code='+host.code,origin:'https://game.test'},URLSearchParams,localStorage:{getItem(){return ''},setItem(){}},fetch:async(url,opt)=>{const r=await call(url.replace('/auto-api/',''),opt.body===undefined?undefined:JSON.parse(opt.body),opt.headers.Authorization?.replace('Bearer ','')||'');return {ok:r.status<400,status:r.status,json:async()=>r.data}},setInterval(){},Date};vm.createContext(context);vm.runInContext(publicAutoPage.split('<script>')[1].split('</script>')[0].replace('void boot();','globalThis.t={perform,initialize(credential,v){token=credential;state=v;offset=(v.serverTime??Date.now())-Date.now()},current(){return state}};'),context);context.t.initialize(credential,state);return {t:context.t,nodes}}
+ const c=client(a.token,initial);await c.t.perform('vote',tile.id);assert.equal(c.t.current().me.voted,true);const hostView=(await call('state?code='+host.code,undefined,host.hostToken)).data;assert.deepEqual(hostView.voteBreakdown,[{id:tile.id,count:1,names:['Анна']}]);
+ const d=client(b.token,(await call('state?code='+host.code,undefined,b.token)).data);await d.t.perform('vote',tile.id);assert.equal(d.t.current().phase,'question');const q=(await call('state?code='+host.code,undefined,a.token)).data;c.t.initialize(a.token,q);const answer=pack.categories[0].questions[0].answers[0];await c.t.perform('answer',answer);assert.equal(c.t.current().phase,'reveal');assert.equal(c.t.current().players.find(p=>p.name==='Анна').score,100);assert.equal(c.nodes.error.textContent,'');db.close();
+});
+test('host pauses exact remaining time; guest actions blocked; resume survives polling and stale controls',async()=>{
+ const {db,call}=setup(),h=(await call('create',{})).data;
+ const a=(await call('join',{code:h.code,name:'Аня'})).data,b=(await call('join',{code:h.code,name:'Борис'})).data;
+ const started=(await call('start',{code:h.code},h.hostToken)).data,phaseId=started.phaseId;
+ const tile=started.categories[0].questions[0].id;
+ assert.equal((await call('action',{code:h.code,action:'vote',phaseId,value:tile},a.token,1000)).status,200);
+ assert.equal((await call('pause',{code:h.code,phaseId},'',1500)).status,403);
+ assert.equal((await call('pause',{code:h.code,phaseId},h.hostToken,1500,'https://evil.test')).status,403);
+ const paused=(await call('pause',{code:h.code,phaseId},h.hostToken,1500)).data;
+ assert.equal(paused.paused,true);assert.equal(paused.pausedBy.role,'host');assert.equal(paused.remainingMs,43500);assert.equal(paused.deadline,null);assert.equal(paused.voteCount,1);
+ assert.equal((await call('pause',{code:h.code,phaseId},h.hostToken,2500)).status,409);
+ assert.equal((await call('state?code='+h.code,undefined,b.token,99999)).data.remainingMs,43500);
+ assert.equal((await call('action',{code:h.code,action:'vote',phaseId:paused.phaseId,value:tile},b.token,100000)).status,409);
+ assert.equal((await call('resume',{code:h.code,phaseId:paused.phaseId},b.token,100000)).status,403);
+ const resumed=(await call('resume',{code:h.code,phaseId:paused.phaseId},h.hostToken,100000)).data;
+ assert.equal(resumed.paused,false);assert.equal(resumed.remainingMs,null);assert.equal(resumed.deadline,143500);assert.equal(resumed.voteCount,1);
+ assert.equal((await call('resume',{code:h.code,phaseId:paused.phaseId},h.hostToken,100001)).status,409);
+ assert.equal((await call('action',{code:h.code,action:'vote',phaseId:resumed.phaseId,value:tile},b.token,100002)).data.phase,'question');
+ db.close();
+});
+test('active phone guest can pause; only initiator or host resumes; leave never auto resumes',async()=>{
+ const {db,call}=setup(),h=(await call('create',{})).data;
+ const a=(await call('join',{code:h.code,name:'Анна'})).data,b=(await call('join',{code:h.code,name:'Борис'})).data;
+ const started=(await call('start',{code:h.code},h.hostToken)).data;
+ const paused=(await call('pause',{code:h.code,phaseId:started.phaseId},a.token,1000)).data;
+ assert.equal(paused.paused,true);assert.deepEqual(paused.pausedBy,{id:a.id,name:'Анна',role:'player'});
+ const guest=(await call('state?code='+h.code,undefined,b.token,99999)).data;assert.deepEqual(guest.pausedBy,paused.pausedBy);assert.equal(guest.remainingMs,44000);
+ assert.equal((await call('resume',{code:h.code,phaseId:paused.phaseId},b.token,99999)).status,403);
+ assert.equal((await call('action',{code:h.code,action:'vote',phaseId:paused.phaseId,value:started.categories[0].questions[0].id},a.token,99999)).status,409);
+ const resumed=(await call('resume',{code:h.code,phaseId:paused.phaseId},a.token,100000)).data;assert.equal(resumed.paused,false);assert.equal(resumed.pausedBy,null);assert.equal(resumed.deadline,144000);
+ const again=(await call('pause',{code:h.code,phaseId:resumed.phaseId},a.token,100100)).data;assert.equal(again.paused,true);
+ assert.equal((await call('leave',{code:h.code},a.token,100200)).status,200);
+ const left=(await call('state?code='+h.code,undefined,b.token,200000)).data;assert.equal(left.paused,true);assert.equal(left.pausedBy.id,a.id);assert.equal(left.remainingMs,43900);
+ assert.equal((await call('resume',{code:h.code,phaseId:left.phaseId},a.token,200001)).status,403);
+ const override=(await call('resume',{code:h.code,phaseId:left.phaseId},h.hostToken,200002)).data;assert.equal(override.paused,false);assert.equal(override.deadline,243902);
+ db.close();
+});
+test('optional voice reading gate grants full answer timer only after host reading or safety timeout',async()=>{
+ const {db,call}=setup(),h=(await call('create',{})).data,a=(await call('join',{code:h.code,name:'Аня'})).data;
+ assert.equal((await call('start',{code:h.code,voice:'yes'},h.hostToken)).status,400);
+ const started=(await call('start',{code:h.code,voice:true},h.hostToken)).data;assert.equal(started.voiceEnabled,true);
+ const tile=started.categories[0].questions[0].id;
+ const read=(await call('action',{code:h.code,action:'vote',phaseId:started.phaseId,value:tile},a.token,1000)).data;
+ assert.equal(read.phase,'reading');assert.equal(read.question.id,tile);assert.equal(read.result,null);assert.equal(read.deadline,36000);
+ assert.equal((await call('action',{code:h.code,action:'answer',phaseId:read.phaseId,value:'ответ'},a.token,2000)).status,409);
+ assert.equal((await call('readend',{code:h.code,phaseId:read.phaseId},a.token,2000)).status,403);
+ const paused=(await call('pause',{code:h.code,phaseId:read.phaseId},a.token,2000)).data;
+ assert.equal(paused.phase,'reading');assert.equal(paused.remainingMs,34000);
+ assert.equal((await call('readend',{code:h.code,phaseId:paused.phaseId},h.hostToken,50000)).status,409);
+ const resumed=(await call('resume',{code:h.code,phaseId:paused.phaseId},a.token,50000)).data;assert.equal(resumed.deadline,84000);
+ const question=(await call('readend',{code:h.code,phaseId:resumed.phaseId},h.hostToken,51000)).data;assert.equal(question.phase,'question');assert.equal(question.deadline,81000);
+ assert.equal((await call('readend',{code:h.code,phaseId:resumed.phaseId},h.hostToken,52000)).status,409);
+ const answer=pack.categories[0].questions[0].answers[0],revealed=(await call('action',{code:h.code,action:'answer',phaseId:question.phaseId,value:answer},a.token,52000)).data;
+ const next=(await call('state?code='+h.code,undefined,'',revealed.deadline)).data;assert.equal(next.phase,'category');
+ const other=next.categories[0].questions.find(q=>!q.used).id;
+ const r=(await call('action',{code:h.code,action:'vote',phaseId:next.phaseId,value:other},a.token,revealed.deadline+1)).data;
+ const fallback=(await call('state?code='+h.code,undefined,'',r.deadline)).data;assert.equal(fallback.phase,'question');assert.equal(fallback.deadline,r.deadline+30000);
+ db.close();
+});

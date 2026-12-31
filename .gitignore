@@ -1,0 +1,28 @@
+# Local authentication and settings
+.env
+.env.*
+!.env.example
+.auth/
+*.token
+auth.json
+credentials.json
+# Gameplay and logs
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.db
+auto-party*
+*.log
+# Runtime/downloads/build
+.runtime/
+voice-runtime/
+node_modules/
+dist/
+*.onnx
+*.onnx.json
+*.wav
+# Local backup / temporary files
+*.pre-*
+*.bak
+*.tmp
+.openai/hosting.json
