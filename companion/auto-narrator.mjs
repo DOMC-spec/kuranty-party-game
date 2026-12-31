@@ -45,6 +45,7 @@ function miniChoices(m){return Array.isArray(m.options)&&m.options.length?'. В�
 function miniInstruction(m){
  if(!m)return '';
  const prompt=clean(m.prompt);
+ if(m.kind==='memo')return 'Мемо. Открывайте карточки по две, ищите пары. Сорок пять секунд.';
  if(m.kind==='odd')return 'Найдите лишний символ. Раунд '+m.subround+' из трёх.';
  if(m.kind==='math')return 'Быстрый счёт. Раунд '+m.subround+' из трёх. '+clean(m.prompt)+'.';
  if(m.kind==='sequence')return m.stage==='memorize'?'Запомните порядок символов. Раунд '+m.subround+' из трёх.':'Повторите символы в том же порядке.';

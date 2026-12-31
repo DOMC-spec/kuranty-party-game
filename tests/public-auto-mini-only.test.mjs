@@ -11,7 +11,7 @@ test('host mini-only runs 25 bonus games, never asks quiz, progress and task IDs
  let now=0;
  for(let round=1;round<=25;round++){
   const state=v(g,now);assert.equal(state.mode,'mini-only');assert.equal(state.phase,'miniVote');assert.equal(state.round,round);assert.equal(state.completedRounds,round-1);assert.equal(state.totalRounds,25);assert.equal(state.question,null);assert.deepEqual(state.categories,[]);
-  assert.ok(state.miniChoices.every(x=>['memory','sequence','odd','math','majority'].includes(x.id)));
+  assert.ok(state.miniChoices.every(x=>['memory','sequence','odd','math','majority','memo'].includes(x.id)));
   // Let vote timeout choose least-played option; let subround answers expire.
   now=g.deadline;advanceAutoGame(g,now);assert.equal(g.phase,'mini');
   let transitions=0;while(g.phase==='mini'){now=g.deadline;advanceAutoGame(g,now);assert.ok(++transitions<=7)}

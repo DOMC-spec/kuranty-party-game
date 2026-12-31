@@ -15,8 +15,8 @@ class AutoError extends Error{constructor(status,message){super(message);this.st
 const req=(ok,msg,status=409)=>{if(!ok)throw new AutoError(status,msg)};
 const tidy=s=>s.normalize('NFKC').toLocaleLowerCase('ru').replace(/ё/g,'е').replace(/[^\p{L}\p{N}]+/gu,' ').trim().replace(/\s+/gu,' ');
 const bounded=(s,n)=>typeof s==='string'&&s.trim().length>0&&s.length<=n&&!/[\x00-\x1f]/.test(s);
-const MINI_KINDS=['closest','blitz','memory','majority','sequence','odd','math'];
-const MINI_TITLES={closest:'Ближе всех',blitz:'Блиц',memory:'Память',majority:'Совпадение',sequence:'Повтори последовательность',odd:'Лишний символ',math:'Быстрый счёт'};
+const MINI_KINDS=['closest','blitz','memory','majority','sequence','odd','math','memo'];
+const MINI_TITLES={closest:'Ближе всех',blitz:'Блиц',memory:'Память',majority:'Совпадение',sequence:'Повтори последовательность',odd:'Лишний символ',math:'Быстрый счёт',memo:'Мемо: снежинки'};
 const closest=[
  ['Сколько минут в семи сутках?',10080,'мин','7 × 24 × 60 = 10 080 минут.'],
  ['Сколько клеток на обычной шахматной доске?',64,'клеток','Восемь рядов по восемь клеток.'],
@@ -50,9 +50,10 @@ const SEQUENCE_SYMBOLS=[
 ];
 const sequence=Array.from({length:8},(_,id)=>({id}));
 const odd=Array.from({length:8},(_,id)=>({id})),math=Array.from({length:8},(_,id)=>({id}));
-const MINI_BANK={closest,blitz,memory,majority,sequence,odd,math};
-const MINI_INFO={closest:{description:'Назовите число, ближайшее к ответу.',points:300},blitz:{description:'Выберите правильный вариант из четырёх.',points:200},memory:{description:'Запомните слова и ответьте на вопрос.',points:200},majority:{description:'Угадайте самый популярный вариант.',points:150},sequence:{description:'Повторите 3 цветные последовательности из 4, 6 и 8 символов. 300/200/100 за места, ничья делит место.',points:300},odd:{description:'В трёх сетках найдите единственную отличающуюся форму. Точность определяет места.',points:300},math:{description:'Решите три примера с нарастающей сложностью. Побеждает точность, не скорость.',points:300}};
-const miniOnlyKinds=['memory','majority','sequence','odd','math'];
+const memo=Array.from({length:8},(_,id)=>({id}));
+const MINI_BANK={closest,blitz,memory,majority,sequence,odd,math,memo};
+const MINI_INFO={closest:{description:'Назовите число, ближайшее к ответу.',points:300},blitz:{description:'Выберите правильный вариант из четырёх.',points:200},memory:{description:'Запомните слова и ответьте на вопрос.',points:200},majority:{description:'Угадайте самый популярный вариант.',points:150},sequence:{description:'Повторите 3 цветные последовательности из 4, 6 и 8 символов. 300/200/100 за места, ничья делит место.',points:300},odd:{description:'В трёх сетках найдите единственную отличающуюся форму. Точность определяет места.',points:300},math:{description:'Решите три примера с нарастающей сложностью. Побеждает точность, не скорость.',points:300},memo:{description:'Откройте две скрытые снежинки и соберите как можно больше одинаковых пар за 45 секунд.',points:300}};
+const miniOnlyKinds=['memory','majority','sequence','odd','math','memo'];
 const miniChoices=g=>(roomMode(g)==='mini-only'?miniOnlyKinds:MINI_KINDS).filter(k=>(g.miniUsed??[]).filter(x=>x.kind===k).length<MINI_BANK[k].length).map(k=>({id:k,title:MINI_TITLES[k],...MINI_INFO[k],rule:MINI_INFO[k].description}));
 const miniTask=g=>MINI_BANK[g.mini.kind][g.mini.index];
 const current=g=>packFor(g).categories.flatMap(c=>c.questions).find(q=>q.id===g.questionId);
@@ -76,7 +77,7 @@ function transition(g,phase,deadline){g.phase=phase;g.phaseId++;g.revision++;g.d
 function newAutoGame(now=Date.now(),{rounds=15,packId,randomPack=false}={}){
  req(Number.isFinite(now),'Некорректное время.',400);req(Number.isInteger(rounds)&&rounds>=1&&rounds<=25,'От 1 до 25 раундов.',400);
  const chosenIndex=packId!==undefined?PACKS.findIndex(p=>p.id===packId):randomPack?randomInt(PACKS.length):defaultIndex;req(chosenIndex>=0,'Неизвестный набор вопросов.',400);
- return {version:1,code:code(),packId:PACKS[chosenIndex].id,packIndex:chosenIndex,mode:'mix',modeVotes:[],modeSwitched:false,ordinaryRoundsCompleted:0,phase:'lobby',phaseId:1,revision:1,deadline:null,paused:false,remainingMs:null,pausedBy:null,voiceEnabled:false,midnight:null,readyEarliest:null,readyLatest:null,round:0,totalRounds:rounds,players:[],eligibleIds:[],votes:[],answers:[],againIds:[],miniUsed:[],sequenceHistory:[],skillHistory:[],miniVotes:[],mini:null,used:[],questionId:null,result:null};
+ return {version:1,code:code(),packId:PACKS[chosenIndex].id,packIndex:chosenIndex,mode:'mix',modeVotes:[],modeSwitched:false,ordinaryRoundsCompleted:0,phase:'lobby',phaseId:1,revision:1,deadline:null,paused:false,remainingMs:null,pausedBy:null,voiceEnabled:false,midnight:null,readyEarliest:null,readyLatest:null,round:0,totalRounds:rounds,players:[],eligibleIds:[],votes:[],answers:[],againIds:[],miniUsed:[],sequenceHistory:[],skillHistory:[],memoHistory:[],miniVotes:[],mini:null,used:[],questionId:null,result:null};
 }
 function joinAutoGame(g,name,now=Date.now()){
  advanceAutoGame(g,now);req(!g.midnight?.active,'Сейчас новогоднее поздравление.');req(g.phase!=='finished','Игра завершена.');req(activePlayers(g).length<20&&g.players.length<100,'За столом уже 20 игроков.');
@@ -86,7 +87,7 @@ function joinAutoGame(g,name,now=Date.now()){
  return {id:p.id,token:p.token};
 }
 function repeat(g,now){
- g.packIndex=(PACKS.indexOf(packFor(g))+1)%PACKS.length;g.packId=PACKS[g.packIndex].id;g.round=0;g.used=[];g.againIds=[];g.modeVotes=[];g.modeSwitched=false;g.ordinaryRoundsCompleted=0;g.miniUsed=[];g.sequenceHistory=[];g.skillHistory=[];g.mini=null;for(const p of g.players){p.score=0;p.correct=0;p.ready=true}
+ g.packIndex=(PACKS.indexOf(packFor(g))+1)%PACKS.length;g.packId=PACKS[g.packIndex].id;g.round=0;g.used=[];g.againIds=[];g.modeVotes=[];g.modeSwitched=false;g.ordinaryRoundsCompleted=0;g.miniUsed=[];g.sequenceHistory=[];g.skillHistory=[];g.memoHistory=[];g.mini=null;for(const p of g.players){p.score=0;p.correct=0;p.ready=true}
  if(roomMode(g)==='mini-only')beginStandaloneMiniVote(g,now);else beginVote(g,now);
 }
 function beginVote(g,now){
@@ -178,10 +179,61 @@ function skillView(g,me){
  const m=g.mini,q=m.challenge,own=me&&m.totals.find(t=>t.playerId===me.id),answer=me&&m.submissions.find(x=>x.playerId===me.id);
  return {kind:m.kind,title:MINI_TITLES[m.kind],prompt:q?.prompt??'Итоги трёх заданий.',stage:'answer',subround:m.subround,totalSubrounds:3,seconds:skillSeconds(m.subround),...(q&&m.kind==='odd'?{tiles:[...q.tiles],gridSize:q.gridSize,symbols:SEQUENCE_SYMBOLS.map(x=>({...x}))}:{}),...(q&&m.kind==='math'?{options:[...q.options]}:{}),submittedCount:m.submissions.length,totalEligible:g.eligibleIds.length,...(own?{myTotal:own.matches,myRoundMatches:own.lastMatches}:{}),...(answer?{myAnswer:answer.value}:{})};
 }
+const MEMO_MS=45000,MEMO_LOCK_MS=800;
+const MEMO_SYMBOLS=[
+ {id:0,label:'Шестилучевая снежинка',glyph:'❄'},
+ {id:1,label:'Кристальная снежинка',glyph:'❅'},
+ {id:2,label:'Пушистая снежинка',glyph:'❆'},
+ {id:3,label:'Шестиконечная звезда',glyph:'✶'},
+ {id:4,label:'Восьмилучевая звезда',glyph:'✷'},
+ {id:5,label:'Лучистая звезда',glyph:'✸'},
+ {id:6,label:'Звезда-иголочка',glyph:'✹'},
+ {id:7,label:'Резная звезда',glyph:'✺'}
+];
+function newMemoLayout(g){
+ const history=g.memoHistory??(g.memoHistory=[]);
+ for(let attempt=0;attempt<64;attempt++){
+  const layout=Array.from({length:16},(_,i)=>i%8);for(let i=15;i>0;i--){const j=randomInt(i+1);[layout[i],layout[j]]=[layout[j],layout[i]]}
+  const key=layout.join('');if(!history.includes(key)){history.push(key);return layout}
+ }
+ throw new AutoError(500,'Не удалось подготовить поле Мемо.');
+}
+const memoElapsed=(g,now)=>Math.max(0,Math.min(MEMO_MS,MEMO_MS-(g.deadline-now)));
+function startMemo(g,now){
+ const m=g.mini;m.layout=newMemoLayout(g);m.memoPlayers=g.eligibleIds.map(playerId=>({playerId,matched:[],first:null,second:null,lockElapsed:null,flipId:0}));transition(g,'mini',now+MEMO_MS);
+}
+function settleMemo(g,now){
+ const elapsed=memoElapsed(g,now);let changed=false;
+ for(const p of g.mini.memoPlayers){if(p.lockElapsed!==null&&elapsed>=p.lockElapsed){p.first=null;p.second=null;p.lockElapsed=null;changed=true}}
+ if(changed)g.revision++;
+}
+function flipMemo(g,p,a,now){
+ req(g.phase==='mini'&&g.mini?.kind==='memo'&&isEligible(g,p),'Мемо недоступно.');
+ const m=g.mini,own=m.memoPlayers.find(x=>x.playerId===p.id),index=a.value;
+ req(own,'Мемо недоступно.');req(Number.isInteger(index)&&index>=0&&index<16,'Выберите закрытую карточку.',400);
+ req(Number.isInteger(a.flipId)&&a.flipId===own.flipId,'Этот ход уже принят или устарел.');
+ req(own.lockElapsed===null,'Дождитесь закрытия непарных карточек.');
+ req(!own.matched.includes(index)&&own.first!==index&&own.second!==index,'Эта карточка уже открыта.');
+ if(own.first===null)own.first=index;
+ else if(m.layout[own.first]===m.layout[index]){own.matched.push(own.first,index);own.first=null;own.second=null}
+ else{own.second=index;own.lockElapsed=memoElapsed(g,now)+MEMO_LOCK_MS}
+ own.flipId++;
+}
+function finishMemo(g,now){
+ const m=g.mini,levels=[...new Set(m.memoPlayers.map(p=>p.matched.length/2).filter(n=>n>0))].sort((a,b)=>b-a);
+ const answers=m.memoPlayers.map(t=>{const p=g.players.find(x=>x.id===t.playerId),pairs=t.matched.length/2,rank=pairs>0?levels.indexOf(pairs)+1:null,points=rank!==null?([300,200,100][rank-1]??0):0;p.score+=points;return {playerId:p.id,name:p.name,pairs,correctPositions:pairs,totalPositions:8,rank,points,correct:pairs>0,submitted:t.flipId>0}}).sort((a,b)=>b.pairs-a.pairs||a.name.localeCompare(b.name,'ru'));
+ m.result={maxMatches:8,explanation:'До 8 пар. Места 1–3 получают 300/200/100 очков, одинаковые результаты делят место, 0 пар — 0 очков.',answers};m.layout=null;for(const p of m.memoPlayers){p.first=null;p.second=null;p.lockElapsed=null}transition(g,'miniReveal',now+8000);
+}
+function memoView(g,me,now){
+ const m=g.mini,own=me&&m.memoPlayers.find(t=>t.playerId===me.id),active=g.phase==='mini',visible=active&&!g.paused&&!g.midnight?.active&&Number.isFinite(g.deadline);
+ const progress=m.memoPlayers.map(t=>({playerId:t.playerId,name:g.players.find(p=>p.id===t.playerId)?.name??'',pairs:t.matched.length/2})).sort((a,b)=>b.pairs-a.pairs||a.name.localeCompare(b.name,'ru'));
+ return {kind:'memo',title:MINI_TITLES.memo,prompt:'Открывайте по две карточки и собирайте одинаковые пары.',stage:'answer',seconds:45,gridSize:4,maxPairs:8,symbols:MEMO_SYMBOLS.map(x=>({...x})),progress,submittedCount:progress.filter(p=>p.pairs===8).length,totalEligible:g.eligibleIds.length,...(own?{myPairs:own.matched.length/2,flipId:own.flipId,lockedUntil:visible&&own.lockElapsed!==null?now+Math.max(0,own.lockElapsed-memoElapsed(g,now)):null}:{}),...(own&&active&&me.active!==false?{cards:Array.from({length:16},(_,index)=>{const matched=own.matched.includes(index),open=visible&&(matched||own.first===index||own.second===index);return {index,matched,open,face:open?m.layout[index]:null}})}:{})};
+}
 function beginMini(g,now,kind){
  g.eligibleIds=g.eligibleIds.filter(id=>activeIds(g).includes(id));g.miniUsed??=[];const bank=MINI_BANK[kind];
  const used=g.miniUsed.filter(x=>x.kind===kind).map(x=>x.index),index=bank.findIndex((_,i)=>!used.includes(i));
  g.miniUsed.push({kind,index:index<0?0:index});g.mini={kind,index:index<0?0:index,stage:kind==='memory'?'memorize':'answer',submissions:[],result:null};g.questionId=null;g.result=null;
+ if(kind==='memo'){startMemo(g,now);return}
  if(kind==='sequence'||skillKind(kind)){g.mini.entrants=[...g.eligibleIds];g.mini.totals=g.eligibleIds.map(playerId=>({playerId,matches:0,lastMatches:null,submittedRounds:0}));if(kind==='sequence')startSequenceSubround(g,now,1);else startSkillSubround(g,now,1);return}
  transition(g,'mini',now+(kind==='memory'?12000:kind==='blitz'?20000:30000));
 }
@@ -201,7 +253,7 @@ function sequenceView(g,me,now){
 }
 function miniView(g,me,now){
  if(!['mini','miniReveal'].includes(g.phase)||!g.mini)return null;
- const m=g.mini;if(m.kind==='sequence')return sequenceView(g,me,now);if(skillKind(m.kind))return skillView(g,me);const q=miniTask(g),mem=m.kind==='memory',show=m.stage==='answer',revealed=g.phase==='miniReveal',a=me&&m.submissions.find(x=>x.playerId===me.id);
+ const m=g.mini;if(m.kind==='memo')return memoView(g,me,now);if(m.kind==='sequence')return sequenceView(g,me,now);if(skillKind(m.kind))return skillView(g,me);const q=miniTask(g),mem=m.kind==='memory',show=m.stage==='answer',revealed=g.phase==='miniReveal',a=me&&m.submissions.find(x=>x.playerId===me.id);
  return {kind:m.kind,title:MINI_TITLES[m.kind],prompt:mem&&!show?'Запомните слова по порядку.':q.prompt,stage:m.stage,seconds:mem?(show?20:12):m.kind==='blitz'?20:30,unit:q.unit??'',...(q.options&&show?{options:[...q.options]}:{}),...(mem&&((!show&&!g.paused&&!g.midnight?.active)||revealed)?{words:[...q.words]}:{}),submittedCount:m.submissions.length,totalEligible:g.eligibleIds.length,...(a?{myAnswer:a.value}:{})};
 }
 function advanceMidnight(g,now){
@@ -231,7 +283,8 @@ function advanceAutoGame(g,now=Date.now()){
  else if(g.phase==='reveal'&&now>=g.deadline){if(g.round%3===0)beginMiniVote(g,now);else if(g.round>=g.totalRounds||!available(g).length)transition(g,'finished',null);else beginVote(g,now)}
  else if(g.phase==='miniVote'&&(now>=g.deadline||wonVote(g,g.miniVotes??[],miniRank(g))))beginMini(g,now,miniRank(g)[0].id);
  else if(g.phase==='mini'){
-  if(g.mini.stage==='memorize'&&now>=g.deadline){g.mini.stage='answer';transition(g,'mini',now+(g.mini.kind==='sequence'?sequenceAnswerSeconds(g.mini.pattern.length)*1000:20000))}
+  if(g.mini.kind==='memo'){settleMemo(g,now);if(now>=g.deadline||(g.eligibleIds.length>0&&g.eligibleIds.every(id=>g.mini.memoPlayers.find(p=>p.playerId===id)?.matched.length===16)))finishMemo(g,now)}
+  else if(g.mini.stage==='memorize'&&now>=g.deadline){g.mini.stage='answer';transition(g,'mini',now+(g.mini.kind==='sequence'?sequenceAnswerSeconds(g.mini.pattern.length)*1000:20000))}
   else if(g.mini.stage==='answer'&&(now>=g.deadline||everybody(g,g.mini.submissions))){if(g.mini.kind==='sequence')finishSequenceSubround(g,now);else if(skillKind(g.mini.kind))finishSkillSubround(g,now);else revealMini(g,now)}
  }
  else if(g.phase==='miniReveal'&&now>=g.deadline){if(roomMode(g)==='mini-only'){if(g.round>=g.totalRounds||!miniChoices(g).length)transition(g,'finished',null);else beginStandaloneMiniVote(g,now)}else if(g.round>=g.totalRounds||!available(g).length)transition(g,'finished',null);else beginVote(g,now)}
@@ -272,8 +325,10 @@ function applyAutoAction(g,a,token,now=Date.now()){
   req(g.phase==='question'&&isEligible(g,p),'Ответ недоступен.');req(!g.answers.some(x=>x.playerId===p.id),'Ответ уже принят.');
   req(bounded(a.value,160)&&tidy(a.value).length>0,'Введите ответ до 160 символов.',400);g.answers.push({playerId:p.id,value:a.value.trim()});
   if(current(g).answers.some(v=>tidy(v)===tidy(a.value))){g.revision++;reveal(g,now);return g;}
+ }else if(a.action==='memoflip'){
+  flipMemo(g,p,a,now);
  }else if(a.action==='minianswer'){
-  req(g.phase==='mini'&&g.mini.stage==='answer'&&isEligible(g,p),'Мини-раунд недоступен.');req(!g.mini.submissions.some(x=>x.playerId===p.id),'Ответ уже принят.');
+  req(g.phase==='mini'&&g.mini.kind!=='memo'&&g.mini.stage==='answer'&&isEligible(g,p),'Мини-раунд недоступен.');req(!g.mini.submissions.some(x=>x.playerId===p.id),'Ответ уже принят.');
   const value=a.value;req(g.mini.kind==='sequence'?Array.isArray(value)&&value.length===g.mini.pattern.length&&value.every(v=>Number.isInteger(v)&&v>=0&&v<=3):g.mini.kind==='odd'?Number.isInteger(value)&&value>=0&&value<g.mini.challenge.tiles.length:g.mini.kind==='closest'?typeof value==='number'&&Number.isFinite(value)&&Math.abs(value)<=1e9&&Number(value.toFixed(3))===value:Number.isInteger(value)&&value>=0&&value<=3,'Некорректный вариант ответа.',400);g.mini.submissions.push({playerId:p.id,value:Array.isArray(value)?[...value]:value});
  }else if(a.action==='again'){
   req(g.phase==='finished','Игра ещё продолжается.');g.againIds??=[];req(!g.againIds.includes(p.id),'Ваш голос уже принят.');g.againIds.push(p.id);
@@ -298,7 +353,7 @@ function viewAutoGame(g,token='',now=Date.now()){
  const miniOnly=roomMode(g)==='mini-only',completed=g.phase==='lobby'?0:miniOnly?(['miniVote','mini'].includes(g.phase)?Math.max(0,g.round-1):g.round):(['category','roulette','reading','question'].includes(g.phase)?Math.max(0,g.round-1):g.round);
  const players=g.players.map(({id,name,score,correct,ready,active})=>({id,name,score,correct,ready,active:active!==false})).sort((a,b)=>b.score-a.score||a.name.localeCompare(b.name,'ru'));
  return {code:g.code,phase:g.phase,phaseId:g.phaseId,revision:g.revision,serverTime:now,deadline:g.deadline,paused:!!g.paused,remainingMs:g.paused?g.remainingMs:null,pausedBy:g.paused&&g.pausedBy?{...g.pausedBy}:null,voiceEnabled:!!g.voiceEnabled,midnight:g.midnight?{at:g.midnight.at,start:g.midnight.start,end:g.midnight.end,active:g.midnight.active,done:g.midnight.done}:null,round:g.round,totalRounds:g.totalRounds,completedRounds:completed,nextBonusIn:miniOnly||['miniVote','mini','miniReveal'].includes(g.phase)?0:3-(completed%3),mode:roomMode(g),modeSwitched:!!g.modeSwitched,ordinaryRoundsCompleted:miniOnly?(g.ordinaryRoundsCompleted??0):completed,modeVoteCount:g.phase==='category'&&!miniOnly?modeBallots(g).length:0,modeVoteNeeded:g.phase==='category'&&!miniOnly?Math.floor(modeEligible(g).length/2)+1:0,packTitle:miniOnly?'Мини-игры':packFor(g).title,packId:packFor(g).id,players,activeCount:activePlayers(g).length,
-  me:me?{id:me.id,name:me.name,active:me.active!==false,ready:me.ready,again:(g.againIds??[]).includes(me.id),eligible:isEligible(g,me),voted:g.votes.some(v=>v.playerId===me.id),miniVoted:(g.miniVotes??[]).some(v=>v.playerId===me.id),modeVoted:g.phase==='category'&&modeBallots(g).includes(me.id),...(g.phase==='miniVote'&&(g.miniVotes??[]).some(v=>v.playerId===me.id)?{myMiniVote:(g.miniVotes??[]).find(v=>v.playerId===me.id).value}:{}),answered:g.phase==='mini'||g.phase==='miniReveal'?!!g.mini?.submissions.some(v=>v.playerId===me.id):g.answers.some(v=>v.playerId===me.id),...(mini&&'myAnswer' in mini?{myAnswer:mini.myAnswer}:{}),...(g.phase==='category'&&g.votes.some(v=>v.playerId===me.id)?{myVote:g.votes.find(v=>v.playerId===me.id).value}:{}),...(g.phase==='question'&&g.answers.some(v=>v.playerId===me.id)?{myAnswer:g.answers.find(v=>v.playerId===me.id).value}:{})}:null,
+  me:me?{id:me.id,name:me.name,active:me.active!==false,ready:me.ready,again:(g.againIds??[]).includes(me.id),eligible:isEligible(g,me),voted:g.votes.some(v=>v.playerId===me.id),miniVoted:(g.miniVotes??[]).some(v=>v.playerId===me.id),modeVoted:g.phase==='category'&&modeBallots(g).includes(me.id),...(g.phase==='miniVote'&&(g.miniVotes??[]).some(v=>v.playerId===me.id)?{myMiniVote:(g.miniVotes??[]).find(v=>v.playerId===me.id).value}:{}),answered:g.phase==='mini'||g.phase==='miniReveal'?g.mini?.kind==='memo'?g.mini.memoPlayers.some(p=>p.playerId===me.id&&p.matched.length===16):!!g.mini?.submissions.some(v=>v.playerId===me.id):g.answers.some(v=>v.playerId===me.id),...(mini&&'myAnswer' in mini?{myAnswer:mini.myAnswer}:{}),...(g.phase==='category'&&g.votes.some(v=>v.playerId===me.id)?{myVote:g.votes.find(v=>v.playerId===me.id).value}:{}),...(g.phase==='question'&&g.answers.some(v=>v.playerId===me.id)?{myAnswer:g.answers.find(v=>v.playerId===me.id).value}:{})}:null,
   roulette:g.phase==='roulette'?{choices:g.roulette.choices.map(x=>({...x})),winnerId:g.roulette.winnerId}:null,
   categories:g.phase==='category'?packFor(g).categories.map(c=>({id:c.id,title:c.title,remaining:c.questions.filter(q=>!g.used.includes(q.id)).length,questions:c.questions.map(q=>({id:q.id,points:q.points,used:g.used.includes(q.id)}))})):[],miniChoices:g.phase==='miniVote'?miniChoices(g):[],miniVoteCount:g.phase==='miniVote'?(g.miniVotes??[]).length:0,
   againCount:g.phase==='finished'?(g.againIds??[]).filter(id=>activeIds(g).includes(id)).length:0,againNeeded:Math.floor(activePlayers(g).length/2)+1,voteCount:g.phase==='category'?g.votes.length:0,answerCount:g.phase==='question'?g.answers.length:0,totalEligible:g.eligibleIds.length,
