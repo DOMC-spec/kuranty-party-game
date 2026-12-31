@@ -5,7 +5,7 @@ import {readFileSync} from 'node:fs';
 import {publicAutoApi} from '../worker/public-auto.mjs';
 import {PACKS} from '../worker/questions.mjs';
 const schema=readFileSync(new URL('../drizzle/0001_auto_rooms.sql',import.meta.url),'utf8');
-const pack=PACKS.find(p=>p.id==='family');
+const questionById=id=>PACKS.flatMap(p=>p.categories.flatMap(c=>c.questions)).find(q=>q.id===id);
 function setup(){
  const db=new DatabaseSync(':memory:');db.exec(schema);
  const env={DB:{prepare(sql){const stmt=db.prepare(sql);return {bind(...args){return {async first(){return stmt.get(...args)??null},async run(){return {meta:{changes:Number(stmt.run(...args).changes)}}}}}}}}};
@@ -42,14 +42,14 @@ test('CAS simultaneous votes and answers, host-only breakdown, no early answers 
  assert.equal((await call('start',{code:h.code},h.hostToken)).status,200);
  const get=(token='',now=0)=>call('state?code='+h.code,undefined,token,now),act=(token,action,phaseId,value,now=0)=>call('action',{code:h.code,action,phaseId,value},token,now);
  const phase=(await get()).data, tile=phase.categories[0].questions.find(q=>q.points===500);
- assert.ok(!JSON.stringify(phase).includes(pack.categories[0].questions[4].question));
+ assert.ok(!JSON.stringify(phase).includes(questionById(tile.id).question));
  assert.equal((await act(a.token,'vote',phase.phaseId,tile.id)).status,200);
  const host=(await get(h.hostToken)).data,guest=(await get(b.token)).data;
  assert.deepEqual(host.voteBreakdown,[{id:tile.id,count:1,names:['Аня']}]);assert.equal(guest.voteBreakdown,undefined);assert.equal(guest.me.myVote,undefined);
  const race=await Promise.all([act(b.token,'vote',phase.phaseId,tile.id),act(c.token,'vote',phase.phaseId,tile.id)]);
  assert.equal(race.filter(x=>x.status===200).length,1);assert.equal(race.filter(x=>x.status===409).length,1);
  const q=(await get()).data;assert.equal(q.phase,'question');assert.equal(q.question.id,tile.id);assert.equal(q.result,null);assert.ok(!JSON.stringify(q).includes(h.hostToken));assert.ok(!JSON.stringify(q).includes(a.token));
- const answer=pack.categories[0].questions[4].answers[0];assert.equal((await act(h.hostToken,'answer',q.phaseId,answer)).status,403);
+ const answer=questionById(tile.id).answers[0];assert.equal((await act(h.hostToken,'answer',q.phaseId,answer)).status,403);
  const result=await Promise.all([act(a.token,'answer',q.phaseId,answer),act(b.token,'answer',q.phaseId,answer)]);
  assert.equal(result.filter(x=>x.status===200).length,1);assert.equal(result.filter(x=>x.status===409).length,1);
  const revealed=(await get()).data;assert.equal(revealed.phase,'reveal');assert.equal(revealed.players.reduce((n,p)=>n+p.score,0),500);
@@ -90,7 +90,7 @@ test('real public client guest actions reach Worker routes, appear to host, and 
  const initial=(await call('state?code='+host.code,undefined,a.token)).data,tile=initial.categories[0].questions[0];
  function client(credential,state){const nodes={app:{innerHTML:'',addEventListener(){},querySelector(){return null},querySelectorAll(){return []}},error:{textContent:''},timer:{textContent:''}};const context={document:{body:{},getElementById:id=>nodes[id]},window:{},location:{pathname:'/auto/play',search:'?code='+host.code,origin:'https://game.test'},URLSearchParams,localStorage:{getItem(){return ''},setItem(){}},fetch:async(url,opt)=>{const r=await call(url.replace('/auto-api/',''),opt.body===undefined?undefined:JSON.parse(opt.body),opt.headers.Authorization?.replace('Bearer ','')||'');return {ok:r.status<400,status:r.status,json:async()=>r.data}},setInterval(){},Date};vm.createContext(context);vm.runInContext(publicAutoPage.split('<script>')[1].split('</script>')[0].replace('void boot();','globalThis.t={perform,initialize(credential,v){token=credential;state=v;offset=(v.serverTime??Date.now())-Date.now()},current(){return state}};'),context);context.t.initialize(credential,state);return {t:context.t,nodes}}
  const c=client(a.token,initial);await c.t.perform('vote',tile.id);assert.equal(c.t.current().me.voted,true);const hostView=(await call('state?code='+host.code,undefined,host.hostToken)).data;assert.deepEqual(hostView.voteBreakdown,[{id:tile.id,count:1,names:['Анна']}]);
- const d=client(b.token,(await call('state?code='+host.code,undefined,b.token)).data);await d.t.perform('vote',tile.id);assert.equal(d.t.current().phase,'question');const q=(await call('state?code='+host.code,undefined,a.token)).data;c.t.initialize(a.token,q);const answer=pack.categories[0].questions[0].answers[0];await c.t.perform('answer',answer);assert.equal(c.t.current().phase,'reveal');assert.equal(c.t.current().players.find(p=>p.name==='Анна').score,100);assert.equal(c.nodes.error.textContent,'');db.close();
+ const d=client(b.token,(await call('state?code='+host.code,undefined,b.token)).data);await d.t.perform('vote',tile.id);assert.equal(d.t.current().phase,'question');const q=(await call('state?code='+host.code,undefined,a.token)).data;c.t.initialize(a.token,q);const answer=questionById(tile.id??tile).answers[0];await c.t.perform('answer',answer);assert.equal(c.t.current().phase,'reveal');assert.equal(c.t.current().players.find(p=>p.name==='Анна').score,100);assert.equal(c.nodes.error.textContent,'');db.close();
 });
 test('host pauses exact remaining time; guest actions blocked; resume survives polling and stale controls',async()=>{
  const {db,call}=setup(),h=(await call('create',{})).data;
@@ -144,7 +144,7 @@ test('optional voice reading gate grants full answer timer only after host readi
  const resumed=(await call('resume',{code:h.code,phaseId:paused.phaseId},a.token,50000)).data;assert.equal(resumed.deadline,84000);
  const question=(await call('readend',{code:h.code,phaseId:resumed.phaseId},h.hostToken,51000)).data;assert.equal(question.phase,'question');assert.equal(question.deadline,81000);
  assert.equal((await call('readend',{code:h.code,phaseId:resumed.phaseId},h.hostToken,52000)).status,409);
- const answer=pack.categories[0].questions[0].answers[0],revealed=(await call('action',{code:h.code,action:'answer',phaseId:question.phaseId,value:answer},a.token,52000)).data;
+ const answer=questionById(tile.id??tile).answers[0],revealed=(await call('action',{code:h.code,action:'answer',phaseId:question.phaseId,value:answer},a.token,52000)).data;
  const next=(await call('state?code='+h.code,undefined,'',revealed.deadline)).data;assert.equal(next.phase,'category');
  const other=next.categories[0].questions.find(q=>!q.used).id;
  const r=(await call('action',{code:h.code,action:'vote',phaseId:next.phaseId,value:other},a.token,revealed.deadline+1)).data;
@@ -187,5 +187,28 @@ test('midnight invalidates reading callbacks; resumes same reading stage and fre
  assert.equal((await call('readend',{code:h.code,phaseId:show.phaseId},h.hostToken,14000)).status,409);
  const restored=(await call('state?code='+h.code,undefined,'',66000)).data;assert.equal(restored.phase,'reading');assert.equal(restored.deadline,91000);assert.equal(restored.midnight.done,true);
  const question=(await call('readend',{code:h.code,phaseId:restored.phaseId},h.hostToken,67000)).data;assert.equal(question.phase,'question');assert.equal(question.deadline,97000);
+ db.close();
+});
+test('public fresh rooms vary pack, authorized reset cycles next pack, board question IDs never repeat',async()=>{
+ const {db,call}=setup(),fresh=[];for(let i=0;i<12;i++)fresh.push((await call('create',{})).data);
+ assert.ok(new Set(fresh.map(x=>x.state.packId)).size>1);
+ const first=fresh[0],idx=PACKS.findIndex(p=>p.id===first.state.packId);assert.ok(idx>=0);
+ const next=(await call('reset',{code:first.code},first.hostToken)).data;assert.equal(next.state.packId,PACKS[(idx+1)%PACKS.length].id);
+ const p=(await call('join',{code:next.code,name:'Анна'})).data;
+ let now=0,state=(await call('start',{code:next.code,rounds:5},next.hostToken)).data,seen=new Set();
+ for(let i=0;i<3;i++){const tile=state.categories.flatMap(c=>c.questions).find(q=>!q.used);assert.ok(!seen.has(tile.id));seen.add(tile.id);state=(await call('action',{code:next.code,action:'vote',phaseId:state.phaseId,value:tile.id},p.token,now)).data;assert.equal(state.question.id,tile.id);state=(await call('action',{code:next.code,action:'answer',phaseId:state.phaseId,value:questionById(tile.id).answers[0]},p.token,now)).data;now=state.deadline;state=(await call('state?code='+next.code,undefined,p.token,now)).data}
+ assert.equal(seen.size,3);assert.equal(state.phase,'miniVote');
+ db.close();
+});
+test('public Start mode requires host, modevote requires active phone token and preserves room scores',async()=>{
+ const {db,call}=setup(),h=(await call('create',{})).data,a=(await call('join',{code:h.code,name:'А'})).data,b=(await call('join',{code:h.code,name:'Б'})).data;
+ assert.equal((await call('start',{code:h.code,mode:'mini-only'},a.token)).status,403);
+ assert.equal((await call('start',{code:h.code,mode:'other'},h.hostToken)).status,400);
+ const board=(await call('start',{code:h.code,mode:'mix'},h.hostToken)).data;
+ assert.equal((await call('action',{code:h.code,action:'modevote',phaseId:board.phaseId,value:'mini-only'},h.hostToken)).status,403);
+ assert.equal((await call('action',{code:h.code,action:'modevote',phaseId:board.phaseId,value:'mini-only'},a.token)).data.modeVoteCount,1);
+ const switched=(await call('action',{code:h.code,action:'modevote',phaseId:board.phaseId,value:'mini-only'},b.token)).data;assert.equal(switched.phase,'miniVote');assert.equal(switched.mode,'mini-only');assert.equal(switched.totalRounds,5);
+ const next=(await call('create',{})).data;await call('join',{code:next.code,name:'Игрок'});const standalone=(await call('start',{code:next.code,mode:'mini-only',rounds:10},next.hostToken)).data;
+ assert.equal(standalone.phase,'miniVote');assert.equal(standalone.totalRounds,10);assert.equal(standalone.question,null);assert.ok(!standalone.miniChoices.some(c=>['closest','blitz'].includes(c.id)));
  db.close();
 });

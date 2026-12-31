@@ -3,6 +3,8 @@ import {PACKS} from './questions.mjs';
 export const publicAutoEngine=(()=>{
 const defaultIndex=Math.max(0,PACKS.findIndex(p=>p.id==='family'));
 const packFor=g=>PACKS.find(p=>p.id===g.packId)??PACKS[defaultIndex];
+const nextAutoPackId=g=>PACKS[(PACKS.indexOf(packFor(g))+1)%PACKS.length].id;
+const roomMode=g=>g.mode==='mini-only'?'mini-only':'mix';
 const alphabet='ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const code=()=>Array.from(crypto.getRandomValues(new Uint8Array(6)),b=>alphabet[b&31]).join('');
 const key=()=>Array.from(crypto.getRandomValues(new Uint8Array(32)),b=>b.toString(16).padStart(2,'0')).join('');
@@ -50,7 +52,8 @@ const sequence=Array.from({length:8},(_,id)=>({id}));
 const odd=Array.from({length:8},(_,id)=>({id})),math=Array.from({length:8},(_,id)=>({id}));
 const MINI_BANK={closest,blitz,memory,majority,sequence,odd,math};
 const MINI_INFO={closest:{description:'Назовите число, ближайшее к ответу.',points:300},blitz:{description:'Выберите правильный вариант из четырёх.',points:200},memory:{description:'Запомните слова и ответьте на вопрос.',points:200},majority:{description:'Угадайте самый популярный вариант.',points:150},sequence:{description:'Повторите 3 цветные последовательности из 4, 6 и 8 символов. 300/200/100 за места, ничья делит место.',points:300},odd:{description:'В трёх сетках найдите единственную отличающуюся форму. Точность определяет места.',points:300},math:{description:'Решите три примера с нарастающей сложностью. Побеждает точность, не скорость.',points:300}};
-const miniChoices=g=>MINI_KINDS.filter(k=>(g.miniUsed??[]).filter(x=>x.kind===k).length<MINI_BANK[k].length).map(k=>({id:k,title:MINI_TITLES[k],...MINI_INFO[k],rule:MINI_INFO[k].description}));
+const miniOnlyKinds=['memory','majority','sequence','odd','math'];
+const miniChoices=g=>(roomMode(g)==='mini-only'?miniOnlyKinds:MINI_KINDS).filter(k=>(g.miniUsed??[]).filter(x=>x.kind===k).length<MINI_BANK[k].length).map(k=>({id:k,title:MINI_TITLES[k],...MINI_INFO[k],rule:MINI_INFO[k].description}));
 const miniTask=g=>MINI_BANK[g.mini.kind][g.mini.index];
 const current=g=>packFor(g).categories.flatMap(c=>c.questions).find(q=>q.id===g.questionId);
 const categoryFor=(g,q)=>packFor(g).categories.find(c=>c.questions.some(x=>x.id===q.id));
@@ -64,12 +67,16 @@ const wonVote=(g,list,rank)=>list.length>=g.eligibleIds.length||rank.length===1|
 const activePlayers=g=>g.players.filter(p=>p.active!==false);
 const activeIds=g=>activePlayers(g).map(p=>p.id);
 const isEligible=(g,p)=>g.eligibleIds.includes(p.id);
+const modeEligible=g=>g.eligibleIds.filter(id=>activeIds(g).includes(id));
+const modeBallots=g=>(g.modeVotes??[]).filter(id=>modeEligible(g).includes(id));
+const modeMajority=g=>modeBallots(g).length>modeEligible(g).length/2;
 const player=(g,t)=>g.players.find(p=>equal(t,p.token));
 const everybody=(g,list)=>g.eligibleIds.length>0&&g.eligibleIds.every(id=>list.some(x=>x.playerId===id));
 function transition(g,phase,deadline){g.phase=phase;g.phaseId++;g.revision++;g.deadline=deadline}
-function newAutoGame(now=Date.now(),{rounds=15}={}){
+function newAutoGame(now=Date.now(),{rounds=15,packId,randomPack=false}={}){
  req(Number.isFinite(now),'Некорректное время.',400);req(Number.isInteger(rounds)&&rounds>=1&&rounds<=25,'От 1 до 25 раундов.',400);
- return {version:1,code:code(),packId:PACKS[defaultIndex].id,packIndex:defaultIndex,phase:'lobby',phaseId:1,revision:1,deadline:null,paused:false,remainingMs:null,pausedBy:null,voiceEnabled:false,midnight:null,readyEarliest:null,readyLatest:null,round:0,totalRounds:rounds,players:[],eligibleIds:[],votes:[],answers:[],againIds:[],miniUsed:[],sequenceHistory:[],skillHistory:[],miniVotes:[],mini:null,used:[],questionId:null,result:null};
+ const chosenIndex=packId!==undefined?PACKS.findIndex(p=>p.id===packId):randomPack?randomInt(PACKS.length):defaultIndex;req(chosenIndex>=0,'Неизвестный набор вопросов.',400);
+ return {version:1,code:code(),packId:PACKS[chosenIndex].id,packIndex:chosenIndex,mode:'mix',modeVotes:[],modeSwitched:false,ordinaryRoundsCompleted:0,phase:'lobby',phaseId:1,revision:1,deadline:null,paused:false,remainingMs:null,pausedBy:null,voiceEnabled:false,midnight:null,readyEarliest:null,readyLatest:null,round:0,totalRounds:rounds,players:[],eligibleIds:[],votes:[],answers:[],againIds:[],miniUsed:[],sequenceHistory:[],skillHistory:[],miniVotes:[],mini:null,used:[],questionId:null,result:null};
 }
 function joinAutoGame(g,name,now=Date.now()){
  advanceAutoGame(g,now);req(!g.midnight?.active,'Сейчас новогоднее поздравление.');req(g.phase!=='finished','Игра завершена.');req(activePlayers(g).length<20&&g.players.length<100,'За столом уже 20 игроков.');
@@ -79,11 +86,11 @@ function joinAutoGame(g,name,now=Date.now()){
  return {id:p.id,token:p.token};
 }
 function repeat(g,now){
- g.packIndex=(PACKS.indexOf(packFor(g))+1)%PACKS.length;g.packId=PACKS[g.packIndex].id;g.round=0;g.used=[];g.againIds=[];g.miniUsed=[];g.sequenceHistory=[];g.skillHistory=[];g.mini=null;for(const p of g.players){p.score=0;p.correct=0;p.ready=true}
- beginVote(g,now);
+ g.packIndex=(PACKS.indexOf(packFor(g))+1)%PACKS.length;g.packId=PACKS[g.packIndex].id;g.round=0;g.used=[];g.againIds=[];g.modeVotes=[];g.modeSwitched=false;g.ordinaryRoundsCompleted=0;g.miniUsed=[];g.sequenceHistory=[];g.skillHistory=[];g.mini=null;for(const p of g.players){p.score=0;p.correct=0;p.ready=true}
+ if(roomMode(g)==='mini-only')beginStandaloneMiniVote(g,now);else beginVote(g,now);
 }
 function beginVote(g,now){
- g.eligibleIds=activeIds(g);g.votes=[];g.answers=[];g.questionId=null;g.result=null;g.mini=null;g.roulette=null;
+ g.eligibleIds=activeIds(g);g.votes=[];g.modeVotes=[];g.answers=[];g.questionId=null;g.result=null;g.mini=null;g.roulette=null;
  g.round++;transition(g,'category',now+45000);
 }
 function openQuestion(g,q,now){g.eligibleIds=g.eligibleIds.filter(id=>activeIds(g).includes(id));g.questionId=q.id;g.used.push(q.id);g.answers=[];g.roulette=null;transition(g,g.voiceEnabled?'reading':'question',now+(g.voiceEnabled?35000:30000))}
@@ -99,6 +106,13 @@ function reveal(g,now){
  const q=current(g);req(q,'Вопрос недоступен.');
  const result=g.eligibleIds.map(id=>{const p=g.players.find(x=>x.id===id),a=g.answers.find(x=>x.playerId===id),correct=!!a&&q.answers.some(v=>tidy(v)===tidy(a.value));if(correct){p.score+=q.points;p.correct++}return {playerId:id,name:p.name,correct,submitted:!!a,points:correct?q.points:0}});
  g.result={answer:q.answers[0],explanation:q.explanation,answers:result};transition(g,'reveal',now+6000);
+}
+function beginStandaloneMiniVote(g,now){
+ if(!miniChoices(g).length){transition(g,'finished',null);return}
+ g.round++;g.modeVotes=[];g.votes=[];g.answers=[];g.roulette=null;beginMiniVote(g,now);
+}
+function switchToMiniOnly(g,now){
+ g.ordinaryRoundsCompleted=Math.max(0,g.round-1);g.mode='mini-only';g.modeSwitched=true;g.round=0;g.totalRounds=5;beginStandaloneMiniVote(g,now);
 }
 function beginMiniVote(g,now){g.miniVotes=[];g.eligibleIds=activeIds(g);g.questionId=null;g.result=null;g.mini=null;transition(g,'miniVote',now+45000)}
 function makeSequence(g,length){
@@ -209,7 +223,8 @@ function advanceMidnight(g,now){
 }
 function advanceAutoGame(g,now=Date.now()){
  if(advanceMidnight(g,now)||g.paused)return g;
- if(g.phase==='category'&&(now>=g.deadline||(everybody(g,g.votes)||questionRank(g)[0]?.count>g.eligibleIds.length/2)))pickQuestion(g,now);
+ if(g.phase==='category'&&roomMode(g)==='mix'&&modeMajority(g))switchToMiniOnly(g,now);
+ else if(g.phase==='category'&&(now>=g.deadline||(everybody(g,g.votes)||questionRank(g)[0]?.count>g.eligibleIds.length/2)))pickQuestion(g,now);
  else if(g.phase==='roulette'&&now>=g.deadline){const q=questionChoices(g).find(x=>x.id===g.roulette.winnerId)?.q;req(q,'Вопрос недоступен.');openQuestion(g,q,now)}
  else if(g.phase==='reading'&&now>=g.deadline){transition(g,'question',now+30000)}
  else if(g.phase==='question'&&(now>=g.deadline||everybody(g,g.answers)))reveal(g,now);
@@ -219,10 +234,10 @@ function advanceAutoGame(g,now=Date.now()){
   if(g.mini.stage==='memorize'&&now>=g.deadline){g.mini.stage='answer';transition(g,'mini',now+(g.mini.kind==='sequence'?sequenceAnswerSeconds(g.mini.pattern.length)*1000:20000))}
   else if(g.mini.stage==='answer'&&(now>=g.deadline||everybody(g,g.mini.submissions))){if(g.mini.kind==='sequence')finishSequenceSubround(g,now);else if(skillKind(g.mini.kind))finishSkillSubround(g,now);else revealMini(g,now)}
  }
- else if(g.phase==='miniReveal'&&now>=g.deadline){if(g.round>=g.totalRounds||!available(g).length)transition(g,'finished',null);else beginVote(g,now)}
+ else if(g.phase==='miniReveal'&&now>=g.deadline){if(roomMode(g)==='mini-only'){if(g.round>=g.totalRounds||!miniChoices(g).length)transition(g,'finished',null);else beginStandaloneMiniVote(g,now)}else if(g.round>=g.totalRounds||!available(g).length)transition(g,'finished',null);else beginVote(g,now)}
  return g;
 }
-function startAutoGame(g,now=Date.now(),rounds,voice,midnightAt){req(g.phase==='lobby','Игра уже началась.');req(activePlayers(g).length>0,'Сначала дождитесь хотя бы одного игрока.');if(midnightAt!==undefined&&midnightAt!==null)req(Number.isSafeInteger(midnightAt)&&midnightAt>=now-45000&&midnightAt<=now+86400000,'Некорректное время полуночи.',400);if(rounds!==undefined){req([5,10,15,25].includes(rounds),'Выберите 5, 10, 15 или 25 вопросов.',400);g.totalRounds=rounds}if(voice!==undefined){req(typeof voice==='boolean','Некорректная настройка озвучки.',400);g.voiceEnabled=voice}if(midnightAt!==undefined){g.midnight=midnightAt===null?null:{at:midnightAt,start:midnightAt-10000,end:midnightAt+45000,armedAt:now,active:false,done:false,savedRemaining:null}}beginVote(g,now);return advanceAutoGame(g,now)}
+function startAutoGame(g,now=Date.now(),rounds,voice,midnightAt,mode){req(g.phase==='lobby','Игра уже началась.');req(activePlayers(g).length>0,'Сначала дождитесь хотя бы одного игрока.');if(mode!==undefined)req(['mix','mini-only'].includes(mode),'Неизвестный режим игры.',400);if(midnightAt!==undefined&&midnightAt!==null)req(Number.isSafeInteger(midnightAt)&&midnightAt>=now-45000&&midnightAt<=now+86400000,'Некорректное время полуночи.',400);if(rounds!==undefined){req([5,10,15,25].includes(rounds),'Выберите 5, 10, 15 или 25 вопросов.',400);g.totalRounds=rounds}if(voice!==undefined){req(typeof voice==='boolean','Некорректная настройка озвучки.',400);g.voiceEnabled=voice}if(midnightAt!==undefined){g.midnight=midnightAt===null?null:{at:midnightAt,start:midnightAt-10000,end:midnightAt+45000,armedAt:now,active:false,done:false,savedRemaining:null}}g.mode=mode??roomMode(g);if(g.mode==='mini-only'){if(rounds===undefined)g.totalRounds=5;beginStandaloneMiniVote(g,now)}else beginVote(g,now);return advanceAutoGame(g,now)}
 function finishAutoReading(g,phaseId,now=Date.now()){advanceAutoGame(g,now);req(Number.isInteger(phaseId)&&phaseId===g.phaseId,'Этот этап уже закончился.');req(!g.paused&&!g.midnight?.active&&g.phase==='reading','Чтение вопроса уже завершено или приостановлено.');transition(g,'question',now+30000);return g}
 function pauseActor(g,actor){
  if(actor?.host===true)return {id:'host',name:'Ведущий',role:'host'};
@@ -249,6 +264,8 @@ function applyAutoAction(g,a,token,now=Date.now()){
  }else if(a.action==='vote'){
   req(g.phase==='category'&&isEligible(g,p),'Голосование недоступно.');req(!g.votes.some(x=>x.playerId===p.id),'Голос уже принят.');
   const id=legacyVote(g,a.value);req(id,'Выберите доступный вопрос.',400);g.votes.push({playerId:p.id,value:id});
+ }else if(a.action==='modevote'){
+  req(g.phase==='category'&&roomMode(g)==='mix'&&isEligible(g,p),'Смена режима недоступна.');req(a.value===undefined||a.value==='mini-only','Неизвестный режим игры.',400);g.modeVotes??=[];req(!g.modeVotes.includes(p.id),'Голос уже принят.');g.modeVotes.push(p.id);
  }else if(a.action==='minivote'){
   req(g.phase==='miniVote'&&isEligible(g,p),'Голосование недоступно.');g.miniVotes??=[];req(!g.miniVotes.some(x=>x.playerId===p.id),'Голос уже принят.');req(miniChoices(g).some(x=>x.id===a.value),'Выберите доступную мини-игру.',400);g.miniVotes.push({playerId:p.id,value:a.value});
  }else if(a.action==='answer'){
@@ -278,9 +295,10 @@ function leaveAutoGame(g,token,now=Date.now()){
 function viewAutoGame(g,token='',now=Date.now()){
  advanceAutoGame(g,now);const me=player(g,token),q=current(g),reveal=g.phase==='reveal'||g.phase==='finished';
  const mini=miniView(g,me,now);
+ const miniOnly=roomMode(g)==='mini-only',completed=g.phase==='lobby'?0:miniOnly?(['miniVote','mini'].includes(g.phase)?Math.max(0,g.round-1):g.round):(['category','roulette','reading','question'].includes(g.phase)?Math.max(0,g.round-1):g.round);
  const players=g.players.map(({id,name,score,correct,ready,active})=>({id,name,score,correct,ready,active:active!==false})).sort((a,b)=>b.score-a.score||a.name.localeCompare(b.name,'ru'));
- return {code:g.code,phase:g.phase,phaseId:g.phaseId,revision:g.revision,serverTime:now,deadline:g.deadline,paused:!!g.paused,remainingMs:g.paused?g.remainingMs:null,pausedBy:g.paused&&g.pausedBy?{...g.pausedBy}:null,voiceEnabled:!!g.voiceEnabled,midnight:g.midnight?{at:g.midnight.at,start:g.midnight.start,end:g.midnight.end,active:g.midnight.active,done:g.midnight.done}:null,round:g.round,totalRounds:g.totalRounds,completedRounds:g.phase==='lobby'?0:g.phase==='category'||g.phase==='roulette'||g.phase==='reading'||g.phase==='question'?Math.max(0,g.round-1):g.round,nextBonusIn:g.phase==='miniVote'||g.phase==='mini'||g.phase==='miniReveal'?0:3-(Math.max(0,g.phase==='category'||g.phase==='roulette'||g.phase==='reading'||g.phase==='question'?g.round-1:g.round)%3),packTitle:packFor(g).title,packId:packFor(g).id,players,activeCount:activePlayers(g).length,
-  me:me?{id:me.id,name:me.name,active:me.active!==false,ready:me.ready,again:(g.againIds??[]).includes(me.id),eligible:isEligible(g,me),voted:g.votes.some(v=>v.playerId===me.id),miniVoted:(g.miniVotes??[]).some(v=>v.playerId===me.id),...(g.phase==='miniVote'&&(g.miniVotes??[]).some(v=>v.playerId===me.id)?{myMiniVote:(g.miniVotes??[]).find(v=>v.playerId===me.id).value}:{}),answered:g.phase==='mini'||g.phase==='miniReveal'?!!g.mini?.submissions.some(v=>v.playerId===me.id):g.answers.some(v=>v.playerId===me.id),...(mini&&'myAnswer' in mini?{myAnswer:mini.myAnswer}:{}),...(g.phase==='category'&&g.votes.some(v=>v.playerId===me.id)?{myVote:g.votes.find(v=>v.playerId===me.id).value}:{}),...(g.phase==='question'&&g.answers.some(v=>v.playerId===me.id)?{myAnswer:g.answers.find(v=>v.playerId===me.id).value}:{})}:null,
+ return {code:g.code,phase:g.phase,phaseId:g.phaseId,revision:g.revision,serverTime:now,deadline:g.deadline,paused:!!g.paused,remainingMs:g.paused?g.remainingMs:null,pausedBy:g.paused&&g.pausedBy?{...g.pausedBy}:null,voiceEnabled:!!g.voiceEnabled,midnight:g.midnight?{at:g.midnight.at,start:g.midnight.start,end:g.midnight.end,active:g.midnight.active,done:g.midnight.done}:null,round:g.round,totalRounds:g.totalRounds,completedRounds:completed,nextBonusIn:miniOnly||['miniVote','mini','miniReveal'].includes(g.phase)?0:3-(completed%3),mode:roomMode(g),modeSwitched:!!g.modeSwitched,ordinaryRoundsCompleted:miniOnly?(g.ordinaryRoundsCompleted??0):completed,modeVoteCount:g.phase==='category'&&!miniOnly?modeBallots(g).length:0,modeVoteNeeded:g.phase==='category'&&!miniOnly?Math.floor(modeEligible(g).length/2)+1:0,packTitle:miniOnly?'Мини-игры':packFor(g).title,packId:packFor(g).id,players,activeCount:activePlayers(g).length,
+  me:me?{id:me.id,name:me.name,active:me.active!==false,ready:me.ready,again:(g.againIds??[]).includes(me.id),eligible:isEligible(g,me),voted:g.votes.some(v=>v.playerId===me.id),miniVoted:(g.miniVotes??[]).some(v=>v.playerId===me.id),modeVoted:g.phase==='category'&&modeBallots(g).includes(me.id),...(g.phase==='miniVote'&&(g.miniVotes??[]).some(v=>v.playerId===me.id)?{myMiniVote:(g.miniVotes??[]).find(v=>v.playerId===me.id).value}:{}),answered:g.phase==='mini'||g.phase==='miniReveal'?!!g.mini?.submissions.some(v=>v.playerId===me.id):g.answers.some(v=>v.playerId===me.id),...(mini&&'myAnswer' in mini?{myAnswer:mini.myAnswer}:{}),...(g.phase==='category'&&g.votes.some(v=>v.playerId===me.id)?{myVote:g.votes.find(v=>v.playerId===me.id).value}:{}),...(g.phase==='question'&&g.answers.some(v=>v.playerId===me.id)?{myAnswer:g.answers.find(v=>v.playerId===me.id).value}:{})}:null,
   roulette:g.phase==='roulette'?{choices:g.roulette.choices.map(x=>({...x})),winnerId:g.roulette.winnerId}:null,
   categories:g.phase==='category'?packFor(g).categories.map(c=>({id:c.id,title:c.title,remaining:c.questions.filter(q=>!g.used.includes(q.id)).length,questions:c.questions.map(q=>({id:q.id,points:q.points,used:g.used.includes(q.id)}))})):[],miniChoices:g.phase==='miniVote'?miniChoices(g):[],miniVoteCount:g.phase==='miniVote'?(g.miniVotes??[]).length:0,
   againCount:g.phase==='finished'?(g.againIds??[]).filter(id=>activeIds(g).includes(id)).length:0,againNeeded:Math.floor(activePlayers(g).length/2)+1,voteCount:g.phase==='category'?g.votes.length:0,answerCount:g.phase==='question'?g.answers.length:0,totalEligible:g.eligibleIds.length,
@@ -290,5 +308,5 @@ function viewAutoGame(g,token='',now=Date.now()){
  };
 }
 
-return {AutoError,newAutoGame,joinAutoGame,startAutoGame,advanceAutoGame,applyAutoAction,leaveAutoGame,viewAutoGame,pauseAutoGame,resumeAutoGame,finishAutoReading};
+return {AutoError,newAutoGame,joinAutoGame,startAutoGame,advanceAutoGame,applyAutoAction,leaveAutoGame,viewAutoGame,pauseAutoGame,resumeAutoGame,finishAutoReading,nextAutoPackId};
 })();

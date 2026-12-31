@@ -2,7 +2,7 @@ import {publicAutoEngine} from './public-auto-engine.mjs';
 import {qrSvg} from './qr.mjs';
 // Everything is scoped because the hosting build concatenates Worker modules.
 export const publicAutoApi=(()=>{
- const {AutoError,newAutoGame,joinAutoGame,startAutoGame,advanceAutoGame,applyAutoAction,leaveAutoGame,viewAutoGame,pauseAutoGame,resumeAutoGame,finishAutoReading}=publicAutoEngine;
+ const {AutoError,newAutoGame,joinAutoGame,startAutoGame,advanceAutoGame,applyAutoAction,leaveAutoGame,viewAutoGame,pauseAutoGame,resumeAutoGame,finishAutoReading,nextAutoPackId}=publicAutoEngine;
  const TTL=7*86400000, CODE=/^[A-HJ-NP-Z2-9]{6}$/,TOKEN=/^[a-f0-9]{64}$/,MAX_ROOMS=2000;
  const baseHeaders={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'};
  const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{...baseHeaders,'Content-Type':'application/json; charset=utf-8'}});
@@ -53,14 +53,14 @@ export const publicAutoApi=(()=>{
  async function view(row,token,origin,now){
   const host=await isHost(row,token);return {...viewAutoGame(row.state,host?'':token,now),isHost:host,joinUrl:origin+'/auto/play?code='+encodeURIComponent(row.code),...(host?{voteBreakdown:breakdown(row.state)}:{})};
  }
- async function create(db,rounds,origin,now){
+ async function create(db,rounds,origin,now,packId){
   // Expiry is enforced on reads; prune expired automatic rooms only, not classic rooms.
   await db.prepare('DELETE FROM auto_rooms WHERE updated_at < ?').bind(now-TTL).run();
   const total=await db.prepare('SELECT count(*) AS count FROM auto_rooms WHERE updated_at >= ?').bind(now-TTL).first();
   if(Number(total?.count)>=MAX_ROOMS)err(503,'Сейчас слишком много комнат. Попробуйте позже.');
   const hostToken=secret(),host_hash=await hash(hostToken);
   for(let i=0;i<10;i++){
-   const state=newAutoGame(now,{rounds}),row={code:state.code,rev:0,host_hash,state,updated_at:now};
+   const state=newAutoGame(now,{rounds,packId,randomPack:packId===undefined}),row={code:state.code,rev:0,host_hash,state,updated_at:now};
    const result=await db.prepare('INSERT OR IGNORE INTO auto_rooms(code,rev,host_hash,state,updated_at) VALUES (?,0,?,?,?)').bind(row.code,host_hash,JSON.stringify(state),now).run();
    if(result.meta?.changes===1)return json({code:row.code,hostToken,state:await view(row,hostToken,origin,now)},201);
   }err(503,'Не удалось создать комнату. Попробуйте ещё раз.');
@@ -79,9 +79,9 @@ export const publicAutoApi=(()=>{
    if(path==='/auto-api/create')return await create(db,validRounds(b.rounds),origin,now);
    if(!['/auto-api/start','/auto-api/reset','/auto-api/join','/auto-api/action','/auto-api/leave','/auto-api/pause','/auto-api/resume','/auto-api/readend'].includes(path))err(404,'Неизвестный адрес.');
    const code=codeOf(b.code);
-   if(path==='/auto-api/reset'){const old=await load(db,code,now);await requireHost(old,token);return await create(db,validRounds(b.rounds??old.state.totalRounds),origin,now)}
+   if(path==='/auto-api/reset'){const old=await load(db,code,now);await requireHost(old,token);return await create(db,validRounds(b.rounds??old.state.totalRounds),origin,now,nextAutoPackId(old.state))}
    const {row,returned}=await mutate(db,code,now,async row=>{
-    if(path==='/auto-api/start'){await requireHost(row,token);if(b.phaseId!==undefined&&row.state.phaseId!==b.phaseId)err(409,'Этот этап уже закончился.');startAutoGame(row.state,now,b.rounds===undefined?undefined:validRounds(b.rounds),b.voice,b.midnightAt);return null}
+    if(path==='/auto-api/start'){await requireHost(row,token);if(b.phaseId!==undefined&&row.state.phaseId!==b.phaseId)err(409,'Этот этап уже закончился.');startAutoGame(row.state,now,b.rounds===undefined?undefined:validRounds(b.rounds),b.voice,b.midnightAt,b.mode);return null}
     if(path==='/auto-api/readend'){await requireHost(row,token);finishAutoReading(row.state,b.phaseId,now);return null}
     if(path==='/auto-api/pause'||path==='/auto-api/resume'){const actor={host:await isHost(row,token),token};(path==='/auto-api/pause'?pauseAutoGame:resumeAutoGame)(row.state,b.phaseId,now,actor);return null}
     if(path==='/auto-api/join')return joinAutoGame(row.state,b.name,now);

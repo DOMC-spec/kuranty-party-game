@@ -8,7 +8,7 @@ import {createAutoNarrator,createSystemPlayer} from './auto-narrator.mjs';
 import {midnightWindow,chimeWave} from './auto-midnight.mjs';
 const CODE=/^[A-HJ-NP-Z2-9]{6}$/;
 const tokenOf=req=>{const h=req.headers.authorization||'';return /^Bearer [a-f0-9]{64}$/.test(h)?h.slice(7):''};
-const allowed=['ready','vote','answer','again','minianswer','minivote'];
+const allowed=['ready','vote','answer','again','minianswer','minivote','modevote'];
 const defaultFile=()=>process.env.KURANTY_AUTO_FILE||join(process.env.LOCALAPPDATA||homedir(),'.kuranty-local','auto-party.json');
 async function readJson(req){if(!/^application\/json(?:;|$)/i.test(req.headers['content-type']||''))throw new AutoError(415,'Нужен JSON.');let raw='';for await(const chunk of req){raw+=chunk;if(Buffer.byteLength(raw)>4096)throw new AutoError(413,'Запрос слишком большой.')}let data;try{data=JSON.parse(raw)}catch{throw new AutoError(400,'Некорректный запрос.')}if(!data||typeof data!=='object'||Array.isArray(data))throw new AutoError(400,'Некорректные данные.');return data}
 export function createAutoRoutes({file=defaultFile(),voice,runner,narratorFactory=createAutoNarrator,now=()=>Date.now(),tickMs=400,playMidnight=createSystemPlayer()}={}){
@@ -56,12 +56,12 @@ export function createAutoRoutes({file=defaultFile(),voice,runner,narratorFactor
     if(isGuest||!validToken(req.headers['x-session']))return send(403,{error:'Только экран компьютера.'});
     const b=await readJson(req);if(b.code!==game.code||b.confirm!==true)return send(409,{error:'Подтвердите начало новой партии.'});
     if(file!==':memory:'){try{mkdirSync(dirname(file),{recursive:true,mode:0o700});writeFileSync(file+'.previous',JSON.stringify(game),{mode:0o600})}catch{return send(503,{error:'Не удалось сохранить предыдущую игру.'})}}
-    narrator.stop();game=newAutoGame(now());midnight=null;screenPausedAt=null;manualPaused=false;manualPauseOwner=null;frozenAt=null;reading=null;readCompletedPhaseId=null;lastScreenSeen=now();lastPhaseId=-1;savedRev=-1;hostLine='';asks=new Set();tick();return send(200,{...stateFor(),joinUrl:lanOrigin?lanOrigin+'/auto/play?code='+game.code:''});
+    narrator.stop();game=newAutoGame(now(),{previous:game});midnight=null;screenPausedAt=null;manualPaused=false;manualPauseOwner=null;frozenAt=null;reading=null;readCompletedPhaseId=null;lastScreenSeen=now();lastPhaseId=-1;savedRev=-1;hostLine='';asks=new Set();tick();return send(200,{...stateFor(),joinUrl:lanOrigin?lanOrigin+'/auto/play?code='+game.code:''});
    }
    if(req.method==='POST'&&path==='/auto-api/start'){
     if(isGuest||!validToken(req.headers['x-session']))return send(403,{error:'Только экран компьютера.'});
     const b=await readJson(req);if(b.code!==game.code||b.phaseId!==game.phaseId)return send(409,{error:'Лобби изменилось. Обновите страницу.'});
-    lastScreenSeen=now();startAutoGame(game,now(),b.rounds);tick();return send(200,stateFor());
+    lastScreenSeen=now();startAutoGame(game,now(),b.rounds,b.mode);tick();return send(200,stateFor());
    }
    if(req.method==='GET'&&path==='/auto-api/state'){
     if(url.searchParams.get('code')!==game.code)return send(404,{error:'Неверный код комнаты.'});
