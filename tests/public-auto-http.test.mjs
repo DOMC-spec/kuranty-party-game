@@ -212,3 +212,34 @@ test('public Start mode requires host, modevote requires active phone token and 
  assert.equal(standalone.phase,'miniVote');assert.equal(standalone.totalRounds,10);assert.equal(standalone.question,null);assert.ok(!standalone.miniChoices.some(c=>['closest','blitz'].includes(c.id)));
  db.close();
 });
+test('roulette reports actual 2–1–1 ballots, three nominees and host-only breakdown despite late join',async()=>{
+ const {db,call}=setup(),h=(await call('create',{})).data;
+ const guests=[];for(const name of ['Анна','Борис','Вера','Глеб'])guests.push((await call('join',{code:h.code,name})).data);
+ const initial=(await call('start',{code:h.code},h.hostToken)).data,choices=initial.categories.flatMap(c=>c.questions).filter(q=>!q.used).slice(0,3).map(q=>q.id);
+ const late=(await call('join',{code:h.code,name:'Поздний'})).data,path='state?code='+h.code;
+ const vote=(p,id)=>call('action',{code:h.code,action:'vote',phaseId:initial.phaseId,value:id},p.token,100);
+ assert.equal((await vote(late,choices[2])).status,409);
+ assert.equal((await vote(guests[0],choices[0])).status,200);
+ assert.equal((await vote(guests[0],choices[1])).status,409);
+ await vote(guests[1],choices[0]);await vote(guests[2],choices[1]);
+ assert.equal((await call(path)).data.phase,'category');
+ const finalVote=await vote(guests[3],choices[2]);assert.equal(finalVote.status,200);assert.equal(finalVote.data.phase,'roulette');assert.equal(finalVote.data.voteCount,4);
+ const host=(await call(path,undefined,h.hostToken,101)).data,guest=(await call(path,undefined,guests[2].token,101)).data,spectator=(await call(path,undefined,'',101)).data;
+ assert.equal(host.voteCount,4);assert.equal(guest.voteCount,4);assert.equal(spectator.voteCount,4);assert.equal(host.totalEligible,4);
+ assert.deepEqual(new Set(host.roulette.choices.map(x=>x.id)),new Set(choices));assert.equal(host.roulette.choices.length,3);
+ assert.deepEqual(host.voteBreakdown.map(x=>[x.id,x.count]),[[choices[0],2],[choices[1],1],[choices[2],1]]);
+ assert.deepEqual(host.voteBreakdown[0].names,['Анна','Борис']);assert.equal(guest.voteBreakdown,undefined);assert.equal(spectator.voteBreakdown,undefined);
+ assert.ok(!JSON.stringify(guest).includes(h.hostToken));assert.ok(!JSON.stringify(guest).includes(guests[0].token));assert.equal(guest.question,null);
+ assert.equal(guest.roulette.winnerId,host.roulette.winnerId);assert.ok(choices.includes(host.roulette.winnerId));
+ const chosen=(await call(path,undefined,'',host.deadline)).data;assert.equal(chosen.phase,'question');assert.equal(chosen.question.id,host.roulette.winnerId);assert.equal(chosen.voteCount,0);
+ db.close();
+});
+test('roulette count distinguishes 1–1, strict majority, lone nomination and no votes without altering decisions',async()=>{
+ const {db,call}=setup();
+ async function newRoom(n){const h=(await call('create',{})).data,ps=[];for(let i=0;i<n;i++)ps.push((await call('join',{code:h.code,name:'Игрок '+i})).data);const started=(await call('start',{code:h.code},h.hostToken)).data;const ids=started.categories.flatMap(c=>c.questions).filter(q=>!q.used).map(q=>q.id);const vote=(i,id)=>call('action',{code:h.code,action:'vote',phaseId:started.phaseId,value:id},ps[i].token,1);const state=(now=0)=>call('state?code='+h.code,undefined,'',now);return {h,ps,started,ids,vote,state}}
+ const tie=await newRoom(2);await tie.vote(0,tie.ids[0]);const tied=(await tie.vote(1,tie.ids[1])).data;assert.equal(tied.phase,'roulette');assert.equal(tied.voteCount,2);assert.equal(tied.roulette.choices.length,2);
+ const majority=await newRoom(4);await majority.vote(0,majority.ids[0]);await majority.vote(1,majority.ids[0]);const direct=(await majority.vote(2,majority.ids[0])).data;assert.equal(direct.phase,'question');assert.equal(direct.question.id,majority.ids[0]);
+ const lone=await newRoom(4);await lone.vote(0,lone.ids[1]);const loneResult=(await lone.state(lone.started.deadline)).data;assert.equal(loneResult.phase,'question');assert.equal(loneResult.question.id,lone.ids[1]);
+ const zero=await newRoom(4);const noVotes=(await zero.state(zero.started.deadline)).data;assert.equal(noVotes.phase,'roulette');assert.equal(noVotes.voteCount,0);assert.deepEqual(new Set(noVotes.roulette.choices.map(x=>x.id)),new Set(zero.ids));assert.ok(zero.ids.includes(noVotes.roulette.winnerId));
+ db.close();
+});
