@@ -45,6 +45,9 @@ function miniChoices(m){return Array.isArray(m.options)&&m.options.length?'. В�
 function miniInstruction(m){
  if(!m)return '';
  const prompt=clean(m.prompt);
+ if(m.kind==='odd')return 'Найдите лишний символ. Раунд '+m.subround+' из трёх.';
+ if(m.kind==='math')return 'Быстрый счёт. Раунд '+m.subround+' из трёх. '+clean(m.prompt)+'.';
+ if(m.kind==='sequence')return m.stage==='memorize'?'Запомните порядок символов. Раунд '+m.subround+' из трёх.':'Повторите символы в том же порядке.';
  if(m.kind==='closest')return 'Бонус: Ближе всех! Введите число на телефоне. Победят самые точные ответы. '+prompt+(m.unit?' Единица измерения: '+clean(m.unit)+'.':'');
  if(m.kind==='blitz')return 'Бонус: Блиц! Выберите один правильный вариант. '+prompt+miniChoices(m);
  if(m.kind==='majority')return 'Бонус: Совпадение! Попробуйте выбрать вариант, который предпочтёт большинство. '+prompt+miniChoices(m);
@@ -57,7 +60,7 @@ function miniInstruction(m){
 function miniRevealLine(s){
  const m=s.mini??{},r=s.miniResult??{};
  let answer='';
- if(m.kind==='closest'&&Number.isFinite(r.target))answer='Правильное число: '+r.target+(m.unit?' '+clean(m.unit):'')+'. ';
+ if(['sequence','odd','math'].includes(m.kind)){const rows=Array.isArray(r.answers)?r.answers.filter(x=>x.points===300):[];const labels=rows.slice(0,2).map(x=>clean(x.name)).join(', ')+(rows.length>2?' и ещё '+(rows.length-2):'');return rows.length?'Лучшая точность: '+rows[0].accuracy+' из '+(rows[0].total||18)+'. '+labels+' — плюс 300 очков.':'Мини-игра завершена. Очки не начислены.';}if(m.kind==='closest'&&Number.isFinite(r.target))answer='Правильное число: '+r.target+(m.unit?' '+clean(m.unit):'')+'. ';
  if(['blitz','memory'].includes(m.kind)&&Number.isInteger(r.answerIndex))answer='Правильный вариант: '+(clean(m.options?.[r.answerIndex])||String(r.answerIndex+1))+'. ';
  if(m.kind==='majority'){
   if(Number.isInteger(r.winnerIndex))answer='Самый популярный вариант: '+(clean(m.options?.[r.winnerIndex])||String(r.winnerIndex+1))+'. ';

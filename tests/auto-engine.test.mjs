@@ -64,6 +64,7 @@ test('five minis cycle, hidden secrets, memory stage scoped, nearest ties and ma
    jump();const answer=v(g,now).mini;assert.equal(answer.stage,'answer');assert.equal(answer.words,undefined);assert.equal(g.deadline-now,20000);
    const position=Number(answer.prompt.match(/\d+/)[0])-1,index=answer.options.indexOf(words[position]);assert.throws(()=>act(g,a.token,'minianswer',index,now,oldId));
    act(g,a.token,'minianswer',index,now);act(g,b.token,'minianswer',index,now);assert.equal(v(g,now).miniResult.answerIndex,index);assert.deepEqual(g.players.map(p=>p.score),score0.map(x=>x+200));
+  }else if(m.kind==='sequence'){for(let i=0;i<3;i++){const mem=v(g,now).mini,pattern=g.mini.patterns[i].slice();assert.equal(mem.pattern,undefined);assert.equal(mem.subround,i+1);assert.equal(pattern.length,[4,6,8][i]);const oldId=g.phaseId;jump();assert.equal(v(g,now).mini.pattern,undefined);assert.throws(()=>act(g,a.token,'minianswer',pattern,now,oldId));act(g,a.token,'minianswer',pattern,now);act(g,b.token,'minianswer',pattern,now);}assert.equal(v(g,now).miniResult.answers[0].accuracy,18);assert.deepEqual(g.players.map(p=>p.score),score0.map(x=>x+300));
   }else if(m.kind==='closest'){
    assert.ok(!closestPrompts.has(m.prompt));closestPrompts.add(m.prompt);
    act(g,a.token,'minianswer',50,now);assert.equal(v(g,now,a.token).mini.myAnswer,50);assert.equal(v(g,now,b.token).mini.myAnswer,undefined);assert.throws(()=>act(g,a.token,'minianswer',99,now));
@@ -75,7 +76,7 @@ test('five minis cycle, hidden secrets, memory stage scoped, nearest ties and ma
   }
   assert.equal(g.phase,'miniReveal');const after=g.players.map(p=>p.score);assert.throws(()=>act(g,a.token,'minianswer',0,now));assert.deepEqual(g.players.map(p=>p.score),after);jump();
  }
- assert.deepEqual(kinds,['closest','blitz','memory','majority','closest']);assert.equal(g.phase,'finished');
+ assert.deepEqual(kinds,['closest','blitz','memory','majority','sequence']);assert.equal(g.phase,'finished');
 });
 test('repeat rotates every pack with legacy snapshot fallback and no duplicate pack until cycle',()=>{
  const g=newAutoGame(0,{rounds:1}),a=joinAutoGame(g,'Анна',0);let now=0;
