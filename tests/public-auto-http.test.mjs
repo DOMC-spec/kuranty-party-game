@@ -151,3 +151,41 @@ test('optional voice reading gate grants full answer timer only after host readi
  const fallback=(await call('state?code='+h.code,undefined,'',r.deadline)).data;assert.equal(fallback.phase,'question');assert.equal(fallback.deadline,r.deadline+30000);
  db.close();
 });
+test('public New Year midnight freezes room exactly once using host absolute timestamp; late polls preserve clock',async()=>{
+ const {db,call}=setup(),h=(await call('create',{})).data,a=(await call('join',{code:h.code,name:'Аня'})).data,b=(await call('join',{code:h.code,name:'Борис'})).data;
+ assert.equal((await call('start',{code:h.code,midnightAt:30000},a.token)).status,403);
+ assert.equal((await call('start',{code:h.code,midnightAt:86400001},h.hostToken)).status,400);
+ const started=(await call('start',{code:h.code,midnightAt:30000},h.hostToken)).data;
+ assert.deepEqual(started.midnight,{at:30000,start:20000,end:75000,active:false,done:false});
+ const tile=started.categories[0].questions[0].id;await call('action',{code:h.code,action:'vote',phaseId:started.phaseId,value:tile},a.token,15000);
+ const show=(await call('state?code='+h.code,undefined,b.token,25000)).data;assert.equal(show.midnight.active,true);assert.equal(show.deadline,null);assert.equal(show.voteCount,1);
+ assert.equal((await call('action',{code:h.code,action:'vote',phaseId:show.phaseId,value:tile},b.token,30000)).status,409);
+ assert.equal((await call('pause',{code:h.code,phaseId:show.phaseId},h.hostToken,35000)).status,409);
+ const resumed=(await call('state?code='+h.code,undefined,b.token,90000)).data;assert.equal(resumed.midnight.done,true);assert.equal(resumed.midnight.active,false);assert.equal(resumed.deadline,100000);assert.equal(resumed.voteCount,1);
+ assert.equal((await call('state?code='+h.code,undefined,b.token,91000)).data.phaseId,resumed.phaseId);
+ assert.equal((await call('action',{code:h.code,action:'vote',phaseId:resumed.phaseId,value:tile},b.token,92000)).data.phase,'question');
+ const second=(await call('create',{})).data;await call('join',{code:second.code,name:'Гость'});await call('start',{code:second.code,midnightAt:30000},second.hostToken);
+ const missed=(await call('state?code='+second.code,undefined,'',90000)).data;assert.equal(missed.midnight.done,true);assert.equal(missed.deadline,100000);
+ db.close();
+});
+test('midnight overlapping manual guest pause never resumes owner or adds time twice',async()=>{
+ const {db,call}=setup(),h=(await call('create',{})).data,a=(await call('join',{code:h.code,name:'Анна'})).data;
+ const started=(await call('start',{code:h.code,midnightAt:30000},h.hostToken)).data;
+ const paused=(await call('pause',{code:h.code,phaseId:started.phaseId},a.token,5000)).data;assert.equal(paused.remainingMs,40000);
+ const show=(await call('state?code='+h.code,undefined,a.token,30000)).data;assert.equal(show.paused,true);assert.equal(show.midnight.active,true);
+ assert.equal((await call('resume',{code:h.code,phaseId:show.phaseId},h.hostToken,40000)).status,409);
+ const after=(await call('state?code='+h.code,undefined,a.token,76000)).data;assert.equal(after.paused,true);assert.equal(after.midnight.done,true);assert.equal(after.remainingMs,40000);assert.equal(after.deadline,null);
+ const resumed=(await call('resume',{code:h.code,phaseId:after.phaseId},a.token,77000)).data;assert.equal(resumed.deadline,117000);assert.equal(resumed.paused,false);
+ db.close();
+});
+test('midnight invalidates reading callbacks; resumes same reading stage and fresh answer timer',async()=>{
+ const {db,call}=setup(),h=(await call('create',{})).data,a=(await call('join',{code:h.code,name:'Анна'})).data;
+ const started=(await call('start',{code:h.code,voice:true,midnightAt:20000},h.hostToken)).data;
+ const tile=started.categories[0].questions[0].id,read=(await call('action',{code:h.code,action:'vote',phaseId:started.phaseId,value:tile},a.token,1000)).data;assert.equal(read.phase,'reading');assert.equal(read.deadline,36000);
+ const show=(await call('state?code='+h.code,undefined,'',12000)).data;assert.equal(show.midnight.active,true);
+ assert.equal((await call('readend',{code:h.code,phaseId:read.phaseId},h.hostToken,13000)).status,409);
+ assert.equal((await call('readend',{code:h.code,phaseId:show.phaseId},h.hostToken,14000)).status,409);
+ const restored=(await call('state?code='+h.code,undefined,'',66000)).data;assert.equal(restored.phase,'reading');assert.equal(restored.deadline,91000);assert.equal(restored.midnight.done,true);
+ const question=(await call('readend',{code:h.code,phaseId:restored.phaseId},h.hostToken,67000)).data;assert.equal(question.phase,'question');assert.equal(question.deadline,97000);
+ db.close();
+});

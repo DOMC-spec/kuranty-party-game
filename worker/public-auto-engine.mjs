@@ -60,10 +60,10 @@ const everybody=(g,list)=>g.eligibleIds.length>0&&g.eligibleIds.every(id=>list.s
 function transition(g,phase,deadline){g.phase=phase;g.phaseId++;g.revision++;g.deadline=deadline}
 function newAutoGame(now=Date.now(),{rounds=15}={}){
  req(Number.isFinite(now),'Некорректное время.',400);req(Number.isInteger(rounds)&&rounds>=1&&rounds<=25,'От 1 до 25 раундов.',400);
- return {version:1,code:code(),packId:PACKS[defaultIndex].id,packIndex:defaultIndex,phase:'lobby',phaseId:1,revision:1,deadline:null,paused:false,remainingMs:null,pausedBy:null,voiceEnabled:false,readyEarliest:null,readyLatest:null,round:0,totalRounds:rounds,players:[],eligibleIds:[],votes:[],answers:[],againIds:[],miniUsed:[],miniVotes:[],mini:null,used:[],questionId:null,result:null};
+ return {version:1,code:code(),packId:PACKS[defaultIndex].id,packIndex:defaultIndex,phase:'lobby',phaseId:1,revision:1,deadline:null,paused:false,remainingMs:null,pausedBy:null,voiceEnabled:false,midnight:null,readyEarliest:null,readyLatest:null,round:0,totalRounds:rounds,players:[],eligibleIds:[],votes:[],answers:[],againIds:[],miniUsed:[],miniVotes:[],mini:null,used:[],questionId:null,result:null};
 }
 function joinAutoGame(g,name,now=Date.now()){
- advanceAutoGame(g,now);req(g.phase!=='finished','Игра завершена.');req(activePlayers(g).length<20&&g.players.length<100,'За столом уже 20 игроков.');
+ advanceAutoGame(g,now);req(!g.midnight?.active,'Сейчас новогоднее поздравление.');req(g.phase!=='finished','Игра завершена.');req(activePlayers(g).length<20&&g.players.length<100,'За столом уже 20 игроков.');
  req(bounded(name,24)&&tidy(name).length>0,'Введите имя до 24 символов.',400);name=name.trim();
  req(!g.players.some(p=>tidy(p.name)===tidy(name)),'Это имя уже занято.');
  const p={id:key().slice(0,20),token:key(),name,active:true,ready:false,score:0,correct:0};g.players.push(p);g.revision++;
@@ -108,10 +108,27 @@ function revealMini(g,now){
 function miniView(g,me){
  if(!['mini','miniReveal'].includes(g.phase)||!g.mini)return null;
  const m=g.mini,q=miniTask(g),mem=m.kind==='memory',show=m.stage==='answer',revealed=g.phase==='miniReveal',a=me&&m.submissions.find(x=>x.playerId===me.id);
- return {kind:m.kind,title:MINI_TITLES[m.kind],prompt:mem&&!show?'Запомните слова по порядку.':q.prompt,stage:m.stage,seconds:mem?(show?20:12):m.kind==='blitz'?20:30,unit:q.unit??'',...(q.options&&show?{options:[...q.options]}:{}),...(mem&&((!show&&!g.paused)||revealed)?{words:[...q.words]}:{}),submittedCount:m.submissions.length,totalEligible:g.eligibleIds.length,...(a?{myAnswer:a.value}:{})};
+ return {kind:m.kind,title:MINI_TITLES[m.kind],prompt:mem&&!show?'Запомните слова по порядку.':q.prompt,stage:m.stage,seconds:mem?(show?20:12):m.kind==='blitz'?20:30,unit:q.unit??'',...(q.options&&show?{options:[...q.options]}:{}),...(mem&&((!show&&!g.paused&&!g.midnight?.active)||revealed)?{words:[...q.words]}:{}),submittedCount:m.submissions.length,totalEligible:g.eligibleIds.length,...(a?{myAnswer:a.value}:{})};
+}
+function advanceMidnight(g,now){
+ const m=g.midnight;if(!m||m.done)return false;
+ if(!m.active&&now>=m.start){
+  // Absolute window, even if the first poll arrives late. ArmedAt avoids
+  // charging time before a room was started inside the show.
+  const freezeAt=Math.max(m.start,m.armedAt);
+  m.savedRemaining=!g.paused&&Number.isFinite(g.deadline)?Math.max(0,g.deadline-freezeAt):null;
+  if(m.savedRemaining!==null)g.deadline=null;
+  m.active=true;g.phaseId++;g.revision++;
+ }
+ if(m.active&&now>=m.end){
+  m.active=false;m.done=true;
+  if(!g.paused&&m.savedRemaining!==null)g.deadline=m.end+m.savedRemaining;
+  m.savedRemaining=null;g.phaseId++;g.revision++;
+ }
+ return m.active;
 }
 function advanceAutoGame(g,now=Date.now()){
- if(g.paused)return g;
+ if(advanceMidnight(g,now)||g.paused)return g;
  if(g.phase==='category'&&(now>=g.deadline||(everybody(g,g.votes)||questionRank(g)[0]?.count>g.eligibleIds.length/2)))pickQuestion(g,now);
  else if(g.phase==='roulette'&&now>=g.deadline){const q=questionChoices(g).find(x=>x.id===g.roulette.winnerId)?.q;req(q,'Вопрос недоступен.');openQuestion(g,q,now)}
  else if(g.phase==='reading'&&now>=g.deadline){transition(g,'question',now+30000)}
@@ -125,8 +142,8 @@ function advanceAutoGame(g,now=Date.now()){
  else if(g.phase==='miniReveal'&&now>=g.deadline){if(g.round>=g.totalRounds||!available(g).length)transition(g,'finished',null);else beginVote(g,now)}
  return g;
 }
-function startAutoGame(g,now=Date.now(),rounds,voice){req(g.phase==='lobby','Игра уже началась.');req(activePlayers(g).length>0,'Сначала дождитесь хотя бы одного игрока.');if(rounds!==undefined){req([5,10,15,25].includes(rounds),'Выберите 5, 10, 15 или 25 вопросов.',400);g.totalRounds=rounds}if(voice!==undefined){req(typeof voice==='boolean','Некорректная настройка озвучки.',400);g.voiceEnabled=voice}beginVote(g,now);return g}
-function finishAutoReading(g,phaseId,now=Date.now()){advanceAutoGame(g,now);req(Number.isInteger(phaseId)&&phaseId===g.phaseId,'Этот этап уже закончился.');req(!g.paused&&g.phase==='reading','Чтение вопроса уже завершено или приостановлено.');transition(g,'question',now+30000);return g}
+function startAutoGame(g,now=Date.now(),rounds,voice,midnightAt){req(g.phase==='lobby','Игра уже началась.');req(activePlayers(g).length>0,'Сначала дождитесь хотя бы одного игрока.');if(midnightAt!==undefined&&midnightAt!==null)req(Number.isSafeInteger(midnightAt)&&midnightAt>=now-45000&&midnightAt<=now+86400000,'Некорректное время полуночи.',400);if(rounds!==undefined){req([5,10,15,25].includes(rounds),'Выберите 5, 10, 15 или 25 вопросов.',400);g.totalRounds=rounds}if(voice!==undefined){req(typeof voice==='boolean','Некорректная настройка озвучки.',400);g.voiceEnabled=voice}if(midnightAt!==undefined){g.midnight=midnightAt===null?null:{at:midnightAt,start:midnightAt-10000,end:midnightAt+45000,armedAt:now,active:false,done:false,savedRemaining:null}}beginVote(g,now);return advanceAutoGame(g,now)}
+function finishAutoReading(g,phaseId,now=Date.now()){advanceAutoGame(g,now);req(Number.isInteger(phaseId)&&phaseId===g.phaseId,'Этот этап уже закончился.');req(!g.paused&&!g.midnight?.active&&g.phase==='reading','Чтение вопроса уже завершено или приостановлено.');transition(g,'question',now+30000);return g}
 function pauseActor(g,actor){
  if(actor?.host===true)return {id:'host',name:'Ведущий',role:'host'};
  const p=player(g,actor?.token);req(p&&p.active!==false,'Сначала войдите в игру.',403);return {id:p.id,name:p.name,role:'player'};
@@ -134,19 +151,19 @@ function pauseActor(g,actor){
 function pauseAutoGame(g,phaseId,now=Date.now(),actor){
  const owner=pauseActor(g,actor);
  advanceAutoGame(g,now);req(Number.isInteger(phaseId)&&phaseId===g.phaseId,'Этот этап уже закончился.');
- req(!g.paused&&Number.isFinite(g.deadline)&&g.deadline>now,'Таймер уже остановлен или не запущен.');
+ req(!g.paused&&!g.midnight?.active&&Number.isFinite(g.deadline)&&g.deadline>now,'Таймер уже остановлен или не запущен.');
  g.remainingMs=g.deadline-now;g.deadline=null;g.paused=true;g.pausedBy=owner;g.phaseId++;g.revision++;return g;
 }
 function resumeAutoGame(g,phaseId,now=Date.now(),actor){
  const owner=pauseActor(g,actor);
- req(Number.isInteger(phaseId)&&phaseId===g.phaseId,'Этот этап уже закончился.');
- req(g.paused&&Number.isFinite(g.remainingMs)&&g.remainingMs>0,'Игра не на паузе.');
+ advanceAutoGame(g,now);req(Number.isInteger(phaseId)&&phaseId===g.phaseId,'Этот этап уже закончился.');
+ req(g.paused&&!g.midnight?.active&&Number.isFinite(g.remainingMs)&&g.remainingMs>0,'Игра не на паузе.');
  req(owner.role==='host'||g.pausedBy?.id===owner.id,'Возобновить может инициатор паузы или ведущий.',403);
  g.deadline=now+g.remainingMs;g.remainingMs=null;g.paused=false;g.pausedBy=null;g.phaseId++;g.revision++;return advanceAutoGame(g,now);
 }
 function applyAutoAction(g,a,token,now=Date.now()){
  advanceAutoGame(g,now);const p=player(g,token);req(p&&p.active!==false,'Сначала войдите в игру.',403);
- req(a&&Number.isInteger(a.phaseId)&&a.phaseId===g.phaseId,'Этот этап уже закончился.');req(!g.paused,'Игра на паузе. Дождитесь продолжения.');
+ req(a&&Number.isInteger(a.phaseId)&&a.phaseId===g.phaseId,'Этот этап уже закончился.');req(!g.paused&&!g.midnight?.active,'Игра на паузе. Дождитесь продолжения.');
  if(a.action==='ready'){
   req(g.phase==='lobby','Игра уже началась.');req(!p.ready,'Вы уже готовы.');p.ready=true;
  }else if(a.action==='vote'){
@@ -168,7 +185,7 @@ function applyAutoAction(g,a,token,now=Date.now()){
  g.revision++;return advanceAutoGame(g,now);
 }
 function leaveAutoGame(g,token,now=Date.now()){
- advanceAutoGame(g,now);const p=player(g,token);req(p&&p.active!==false,'Игрок не найден.',403);
+ advanceAutoGame(g,now);req(!g.midnight?.active,'Сейчас новогоднее поздравление.');const p=player(g,token);req(p&&p.active!==false,'Игрок не найден.',403);
  if(g.phase==='lobby'){g.players=g.players.filter(x=>x.id!==p.id)}
  else{
   p.active=false;
@@ -182,7 +199,7 @@ function viewAutoGame(g,token='',now=Date.now()){
  advanceAutoGame(g,now);const me=player(g,token),q=current(g),reveal=g.phase==='reveal'||g.phase==='finished';
  const mini=miniView(g,me);
  const players=g.players.map(({id,name,score,correct,ready,active})=>({id,name,score,correct,ready,active:active!==false})).sort((a,b)=>b.score-a.score||a.name.localeCompare(b.name,'ru'));
- return {code:g.code,phase:g.phase,phaseId:g.phaseId,revision:g.revision,serverTime:now,deadline:g.deadline,paused:!!g.paused,remainingMs:g.paused?g.remainingMs:null,pausedBy:g.paused&&g.pausedBy?{...g.pausedBy}:null,voiceEnabled:!!g.voiceEnabled,round:g.round,totalRounds:g.totalRounds,completedRounds:g.phase==='lobby'?0:g.phase==='category'||g.phase==='roulette'||g.phase==='reading'||g.phase==='question'?Math.max(0,g.round-1):g.round,nextBonusIn:g.phase==='miniVote'||g.phase==='mini'||g.phase==='miniReveal'?0:3-(Math.max(0,g.phase==='category'||g.phase==='roulette'||g.phase==='reading'||g.phase==='question'?g.round-1:g.round)%3),packTitle:packFor(g).title,packId:packFor(g).id,players,activeCount:activePlayers(g).length,
+ return {code:g.code,phase:g.phase,phaseId:g.phaseId,revision:g.revision,serverTime:now,deadline:g.deadline,paused:!!g.paused,remainingMs:g.paused?g.remainingMs:null,pausedBy:g.paused&&g.pausedBy?{...g.pausedBy}:null,voiceEnabled:!!g.voiceEnabled,midnight:g.midnight?{at:g.midnight.at,start:g.midnight.start,end:g.midnight.end,active:g.midnight.active,done:g.midnight.done}:null,round:g.round,totalRounds:g.totalRounds,completedRounds:g.phase==='lobby'?0:g.phase==='category'||g.phase==='roulette'||g.phase==='reading'||g.phase==='question'?Math.max(0,g.round-1):g.round,nextBonusIn:g.phase==='miniVote'||g.phase==='mini'||g.phase==='miniReveal'?0:3-(Math.max(0,g.phase==='category'||g.phase==='roulette'||g.phase==='reading'||g.phase==='question'?g.round-1:g.round)%3),packTitle:packFor(g).title,packId:packFor(g).id,players,activeCount:activePlayers(g).length,
   me:me?{id:me.id,name:me.name,active:me.active!==false,ready:me.ready,again:(g.againIds??[]).includes(me.id),eligible:isEligible(g,me),voted:g.votes.some(v=>v.playerId===me.id),miniVoted:(g.miniVotes??[]).some(v=>v.playerId===me.id),...(g.phase==='miniVote'&&(g.miniVotes??[]).some(v=>v.playerId===me.id)?{myMiniVote:(g.miniVotes??[]).find(v=>v.playerId===me.id).value}:{}),answered:g.phase==='mini'||g.phase==='miniReveal'?!!g.mini?.submissions.some(v=>v.playerId===me.id):g.answers.some(v=>v.playerId===me.id),...(mini&&'myAnswer' in mini?{myAnswer:mini.myAnswer}:{}),...(g.phase==='category'&&g.votes.some(v=>v.playerId===me.id)?{myVote:g.votes.find(v=>v.playerId===me.id).value}:{}),...(g.phase==='question'&&g.answers.some(v=>v.playerId===me.id)?{myAnswer:g.answers.find(v=>v.playerId===me.id).value}:{})}:null,
   roulette:g.phase==='roulette'?{choices:g.roulette.choices.map(x=>({...x})),winnerId:g.roulette.winnerId}:null,
   categories:g.phase==='category'?packFor(g).categories.map(c=>({id:c.id,title:c.title,remaining:c.questions.filter(q=>!g.used.includes(q.id)).length,questions:c.questions.map(q=>({id:q.id,points:q.points,used:g.used.includes(q.id)}))})):[],miniChoices:g.phase==='miniVote'?miniChoices(g):[],miniVoteCount:g.phase==='miniVote'?(g.miniVotes??[]).length:0,

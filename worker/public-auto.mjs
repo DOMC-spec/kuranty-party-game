@@ -46,7 +46,7 @@ export const publicAutoApi=(()=>{
   }err(409,'Комната занята. Повторите запрос.');
  }
  function breakdown(g){
-  const votes=g.phase==='category'?g.votes:g.phase==='miniVote'?g.miniVotes??[]:[];
+  const votes=g.phase==='category'||g.phase==='roulette'?g.votes:g.phase==='miniVote'?g.miniVotes??[]:[];
   const grouped=new Map();for(const v of votes){const names=grouped.get(v.value)??[];const p=g.players.find(x=>x.id===v.playerId);if(p)names.push(p.name);grouped.set(v.value,names)}
   return [...grouped].map(([id,names])=>({id,count:names.length,names}));
  }
@@ -81,7 +81,7 @@ export const publicAutoApi=(()=>{
    const code=codeOf(b.code);
    if(path==='/auto-api/reset'){const old=await load(db,code,now);await requireHost(old,token);return await create(db,validRounds(b.rounds??old.state.totalRounds),origin,now)}
    const {row,returned}=await mutate(db,code,now,async row=>{
-    if(path==='/auto-api/start'){await requireHost(row,token);if(b.phaseId!==undefined&&row.state.phaseId!==b.phaseId)err(409,'Этот этап уже закончился.');startAutoGame(row.state,now,b.rounds===undefined?undefined:validRounds(b.rounds),b.voice);return null}
+    if(path==='/auto-api/start'){await requireHost(row,token);if(b.phaseId!==undefined&&row.state.phaseId!==b.phaseId)err(409,'Этот этап уже закончился.');startAutoGame(row.state,now,b.rounds===undefined?undefined:validRounds(b.rounds),b.voice,b.midnightAt);return null}
     if(path==='/auto-api/readend'){await requireHost(row,token);finishAutoReading(row.state,b.phaseId,now);return null}
     if(path==='/auto-api/pause'||path==='/auto-api/resume'){const actor={host:await isHost(row,token),token};(path==='/auto-api/pause'?pauseAutoGame:resumeAutoGame)(row.state,b.phaseId,now,actor);return null}
     if(path==='/auto-api/join')return joinAutoGame(row.state,b.name,now);
